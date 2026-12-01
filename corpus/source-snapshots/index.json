@@ -21,9 +21,9 @@
     {
       "url": "https://developers.weixin.qq.com/miniprogram/dev/framework/ability/network.html",
       "file": "m-miniprogram-dev-framework-ability-network-html-fc7d0a47.txt",
-      "sha256": "3aa73eeb4c7ee6006e40bdc54e050a25e81f576336833099be2609d9e169e5c9",
+      "sha256": "7c9cc89c3926955365869d6939714bf83a6aa5c42390b10004f44267b437192a",
       "chars": 3324,
-      "fetched_at": "2026-11-13",
+      "fetched_at": "2026-12-01",
       "method": "fetch"
     },
     {
@@ -93,9 +93,9 @@
     {
       "url": "https://developers.weixin.qq.com/miniprogram/product/material/",
       "file": "opers-weixin-qq-com-miniprogram-product-material-5080a757.txt",
-      "sha256": "6654e4358d0fa3144fbaf860afc0c09ad65439e0f606d1fbc1eafd19e2b8653e",
-      "chars": 75160,
-      "fetched_at": "2026-11-13",
+      "sha256": "4e50d6466b9f6e4e1de8e78293f2c3909825b4af674d935703d3c6dc4fea1f88",
+      "chars": 76155,
+      "fetched_at": "2026-12-01",
       "method": "fetch"
     },
     {
