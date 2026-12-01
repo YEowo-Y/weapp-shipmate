@@ -343,3 +343,16 @@ Windows WebView2 中确认右栏异步载入 React 与 Base UI 并能切换标�
 **工具卡片的实机补验。** Windows WebView2 157.0.4341.60 中复现执行中标签的文字消失。共享渐变的透明字形仍生效，桌面状态标签已用实色背景覆盖渐变。桌面样式现在用主题前景色绘制标签。新增回归先失败，实际字形颜色为 `rgba(0, 0, 0, 0)`，修复后浅色 1240 px 和深色 780 px 都与主题前景色一致。
 
 使用本地 OpenAI Responses 协议替身和隔离项目，走实际 WebView2、Rust、broker 和 SQLite 链路。19 项原生检查通过，覆盖成功后打开本机报告、执行中转失败并保留焦点、取消后确认子进程退出、重启后逐项恢复卡片及报告 ID，以及导入历史的来源核验。失败与取消由隔离运行时中的受控子进程触发。实机截图和结果位于 `.omx/artifacts/desktop-model-native/run-2026-11-22T01-58-54-421Z/`。
+
+## 9. 已有评审收口复验（2026-12-01）
+
+以 `main@25bae15` 对照 Claude 原始生产就绪评审和前端快审。§7 和 §8 的编号项均已核对到处理记录。Windows 原生交互沿用对应 PR 的实机证据。P2-8 仍可从保留的本地分支 `codex/plan-checkpoint-source-review` 追溯。
+
+| 复验项 | 当前证据 |
+|---|---|
+| 主线工程门禁 | Ubuntu、Windows 的六组规则验证和两项桌面 CI 均通过。Windows 兼容性作业包含锁定 Rust 测试、Clippy 和生产构建。 [规则 CI](https://github.com/YEowo-Y/weapp-shipmate/actions/runs/46681798345) · [桌面 CI](https://github.com/YEowo-Y/weapp-shipmate/actions/runs/46681798690) |
+| 准确性及引文 | Windows 实跑 `accuracy`、`coverage`，108 条标注录得 56 TP、52 TN、0 FP、0 FN，30/30 项自动检查具备正反例。规则库共 71 项，其中 41 项为导航或人工核对。逐字核验覆盖 71 条非草稿引文。 |
+| 桌面类型与启动包 | Windows 实跑 `npm --prefix desktop run build`，三套类型检查和 Vite 构建通过。桌面应用配置仍启用 `noImplicitAny` 和 `useUnknownInCatchVariables`。启动 JavaScript 为 733,993 B，gzip 为 240,699 B，分别在 750,000 B 和 250,000 B 的预算内。 |
+| 分发候选 | `v0.2.0-rc.6` 标签指向 `c537816`。从 GitHub 草稿下载 npm 包、MCPB 和 Windows 安装器，三件的 SHA-256 均命中清单。安装器的 Authenticode 状态为 `NotSigned`。公开稳定版仍为 `v0.1.0`，发布页提供 npm 包和 MCPB。 [候选构建](https://github.com/YEowo-Y/weapp-shipmate/actions/runs/44938016232) · [公开稳定版](https://github.com/YEowo-Y/weapp-shipmate/releases/tag/v0.1.0) |
+
+**待验证事项。** 干净 Windows 环境首装和五人试用按各自验收流程继续记录。工具卡片的原生端到端证据使用本地模拟服务，真实服务商的工具选择质量待专项验证。中文输入法候选确认与随后发送的实机验收按此前决定暂缓。 [首装](14-first-run-and-trial.md#干净环境首跑) · [五人试用](11-outreach-plan.md)
