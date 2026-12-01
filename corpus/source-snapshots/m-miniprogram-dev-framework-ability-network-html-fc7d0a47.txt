@@ -1,5 +1,5 @@
 ===== URL: https://developers.weixin.qq.com/miniprogram/dev/framework/ability/network.html
-===== FETCHED: 2026-11-13
+===== FETCHED: 2026-12-01
 ===== METHOD: fetch + <main> extract
 
 基础能力/网络/使用说明
@@ -138,7 +138,7 @@ HTTPS 证书要求有哪些？
 开发时如何跳过服务器域名校验？
 海外用户网络请求慢怎么优化？
 
-在 495 条常见问题中搜索到微信开放社区提问
+在 496 条常见问题中搜索到微信开放社区提问
 
 关于腾讯
 文档中心
