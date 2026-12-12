@@ -13,6 +13,14 @@ test('shared app styles delegate fixed colors to the entry-point palettes', () =
   assert.equal(literalColors.length, 0, 'fixed colors in shared app styles: ' + literalColors.join(', '));
 });
 
+test('legacy settings, dashboard and sync diagram layouts ship only with the standalone previews', () => {
+  const preview = readStyle('design-previews/app.css');
+  for (const selector of ['.set-main', '.set-nav', '.set-panel', '.catgrid', '.dash__inner', '.hgrid--5', '.attn__top', '.diagram__inner', '.dflow', '.dloop']) {
+    assert.ok(preview.includes(selector), selector + ' missing from preview styles');
+    assert.ok(!shared.includes(selector), selector + ' loaded by the desktop');
+  }
+});
+
 test('the desktop design system is the single owner of shared aliases', () => {
   const colorAliases = [
     'bg', 'surface', 'surface-2', 'surface-3', 'border', 'border-2', 'text', 'text-2', 'text-3',
