@@ -1,5 +1,6 @@
 /* global structuredClone, queueMicrotask, setImmediate */
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { createSessionStore, normalizeSessionSnapshot } from '../desktop/design-previews/session-store.js';
 import { parseSessionBackup, mergeSessionBackup } from '../desktop/design-previews/session-transfer.js';
@@ -180,6 +181,60 @@ test('numeric controller run IDs and tool metadata survive without changing iden
   const value = snapshot();
   value.sessions[0].messages.push({ id: 'a1', role: 'assistant', text: '', status: 'working', trace: { runId: 1, state: 'working', elapsedMs: 0 }, review: { state: 'pending', runId: 1 }, tool: { name: 'demo_preflight', label: 'Demo', state: null, parameters: { subject: 'personal', source: 'fixed-example', readOnly: true } } });
   assert.equal(normalizeSessionSnapshot(value).sessions[0].messages[1].trace.runId, 1);
+});
+
+test('UTF-8 limits match the exact serialized snapshot including escapes, commas and restored state', () => {
+  const input = snapshot();
+  input.projectCurrentSessions = [{ projectId: null, sessionId: 'session-1' }];
+  input.sessions.push({ id: 'session-2', title: '📌', messages: [], draft: 'a'.repeat(16381) + '🚢'.repeat(4200) + '中\n"\\\ud800' });
+  input.sessions[0].messages.push({ id: 'a1', role: 'assistant', status: 'streaming', text: '正在生成' });
+  for (const restore of [true, false]) {
+    const normalized = normalizeSessionSnapshot(input, { restore, maxBytes: Infinity });
+    const bytes = Buffer.byteLength(JSON.stringify(normalized));
+    assert.deepEqual(normalizeSessionSnapshot(input, { restore, maxBytes: bytes }), normalized);
+    assert.throws(() => normalizeSessionSnapshot(input, { restore, maxBytes: bytes - 1 }), code('limit'));
+  }
+});
+
+test('a small single-session save needs no UTF-8 scratch allocation when its upper bound fits', t => {
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const value = snapshot();
+  value.sessions[0].draft = '中🚢';
+  const ceiling = JSON.stringify(value).length * 3;
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: ceiling }), value);
+  assert.equal(into.mock.callCount(), 0);
+  const exact = Buffer.byteLength(JSON.stringify(value));
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: exact }), value);
+  assert.throws(() => normalizeSessionSnapshot(value, { maxBytes: exact - 1 }), code('limit'));
+});
+
+test('storage checks avoid a workspace-sized UTF-8 allocation and reuse bounded scratch space', t => {
+  const input = snapshot();
+  input.sessions = Array.from({ length: 32 }, (_, i) => ({
+    id: 's' + i, title: '主题', draft: '文🚢'.repeat(6000), messages: [],
+  }));
+  input.currentSessionId = 's0';
+  const encoder = globalThis.TextEncoder.prototype;
+  const { encode, encodeInto } = encoder;
+  const buffers = new Set();
+  let largest = 0, measured = 0;
+  t.mock.method(encoder, 'encode', function (text) {
+    const output = encode.call(this, text);
+    largest = Math.max(largest, output.byteLength);
+    measured += output.byteLength;
+    return output;
+  });
+  t.mock.method(encoder, 'encodeInto', function (text, buffer) {
+    buffers.add(buffer);
+    largest = Math.max(largest, buffer.byteLength);
+    const result = encodeInto.call(this, text, buffer);
+    measured += result.written;
+    return result;
+  });
+  const output = normalizeSessionSnapshot(input);
+  assert.ok(largest <= 16 * 1024, 'largest encoding buffer was ' + largest);
+  assert.equal(buffers.size, 1);
+  assert.equal(measured + input.sessions.length - 1, Buffer.byteLength(JSON.stringify(output)));
 });
 
 test('oversized message counts and UTF-8 archives reject rather than truncate', () => {
