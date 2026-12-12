@@ -78,7 +78,7 @@ import { streamChat } from './chat-transport.js';
  *   planFactory?: (input: string, request: ConversationRequest) => DemoPlanInput;
  *   onEvent?: (event: ConversationEvent) => void;
  *   eventTarget?: Pick<EventTarget, 'dispatchEvent'> | null;
- *   transport?: (request: Required<Pick<ChatArgs, 'signal' | 'onDelta' | 'onToolEvent'>> & ChatArgs) => Promise<void> | void;
+ *   transport?: (request: Required<Pick<ChatArgs, 'signal' | 'onDelta' | 'onToolEvent'>> & ChatArgs & { onCancelResult?: (acknowledged: boolean) => void }) => Promise<void> | void;
  *   guideTransport?: (request: Required<GuideRequest>) => Promise<unknown>;
  * }} ConversationControllerOptions
  */
