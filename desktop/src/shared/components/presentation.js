@@ -80,11 +80,13 @@ export function getRunAnnouncement(state, message) {
   if (state === 'working' && message?.guide) return '正在整理本机已收录规则…';
   if (state === 'working' && message?.live) return `正在等待 ${message.live.providerId} · ${message.live.label || message.live.model} 回复…`;
   if (state === 'error' && message?.error?.retryable === false) return '本次执行失败，请检查错误说明。';
+  if (state === 'stopped' && message?.live) return '已停止接收，后台取消未确认。';
   if (state === 'stopped' && !message?.text) return '已在输出前停止。';
   return getRunPresentation(state).announcement;
 }
 /** @param {{ state: unknown; elapsedMs?: number }} trace */
-export function formatTraceLabel(trace) {
+export function formatTraceLabel(trace, model = false) {
   const elapsed = typeof trace.elapsedMs === 'number' && Number.isFinite(trace.elapsedMs) ? Math.max(0, trace.elapsedMs) : 0;
-  return `运行记录 · ${getRunPresentation(trace.state).label} · ${(elapsed / 1000).toFixed(1)} 秒`;
+  const label = model && trace.state === 'stopped' ? '已停止接收' : getRunPresentation(trace.state).label;
+  return `运行记录 · ${label} · ${(elapsed / 1000).toFixed(1)} 秒`;
 }
