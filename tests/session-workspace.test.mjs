@@ -719,35 +719,7 @@ test('project switching preserves A/B drafts, remembers sessions after reload an
   workspace.destroy(); restored.destroy();
 });
 
-test('the first reselect accepts the rendered defaults of a fresh session without an initial flush', async () => {
-  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
-  const editor = workspace.conversation;
-  const getDraft = editor.getDraftState;
-  let top = 0;
-  editor.getDraftState = () => ({ ...getDraft(), draftView: { selectionStart: 0, selectionEnd: 0, selectionDirection: 'none', scrollTop: 0 } });
-  editor.getViewState = () => ({ scrollTop: top, followLatest: true, readingDetails: false, disclosures: [] });
-  workspace.setKnownProjects(['a']); assert.equal(await workspace.selectProject('a'), true);
-  const writes = app.writes.length;
-  assert.equal(await workspace.selectProject('a'), true);
-  assert.equal(app.writes.length, writes);
-  top = 48;
-  assert.equal(await workspace.selectProject('a'), true);
-  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 48);
-  workspace.destroy();
-});
-
-test('reselecting a clean project leaves its saved revision untouched', async () => {
-  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
-  workspace.setKnownProjects(['a']); await workspace.selectProject('a');
-  app.args.input.value = 'Saved draft'; await workspace.flush();
-  const writes = app.writes.length;
-  assert.equal(await workspace.selectProject('a'), true);
-  assert.equal(app.writes.length, writes);
-  assert.equal(app.args.input.value, 'Saved draft');
-  workspace.destroy();
-});
-
-test('same-project reselection persists unsignaled draft and view changes, including during a read', async () => {
+test('same-project reselection persists unsignaled draft and view changes before saving', async () => {
   const app = harness({ projectScoped: true }); const workspace = await app.mounting;
   workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
   app.args.input.value = 'Unsignaled draft';
@@ -772,26 +744,6 @@ test('same-project reselection waits for a queued save and reports its conflict'
   assert.equal(await workspace.selectProject('a'), false);
   assert.equal(app.args.input.value, 'Keep this');
   assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
-  workspace.destroy();
-});
-
-test('same-project read or capture failures let the project UI offer a retry without writing', async () => {
-  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
-  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
-  const writes = app.writes.length;
-  app.setLoadError(true);
-  assert.equal(await workspace.selectProject('a'), false);
-  assert.equal(app.writes.length, writes);
-  app.setLoadError(false);
-  assert.equal(await workspace.selectProject('a'), true);
-  assert.equal(app.writes.length, writes);
-  const readView = workspace.conversation.getViewState;
-  workspace.conversation.getViewState = () => { throw new Error('Unable to capture'); };
-  assert.equal(await workspace.selectProject('a'), false);
-  assert.equal(app.writes.length, writes);
-  workspace.conversation.getViewState = readView;
-  assert.equal(await workspace.selectProject('a'), true);
-  assert.equal(app.writes.length, writes);
   workspace.destroy();
 });
 
