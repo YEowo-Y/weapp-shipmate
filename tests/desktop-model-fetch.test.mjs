@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { createDesktopModelFetch } from '../desktop/design-previews/desktop-model-fetch.js';
 import { streamChat } from '../desktop/design-previews/chat-transport.js';
@@ -67,6 +68,30 @@ test('abort before native acceptance still cancels once the request is registere
   await assert.rejects(request, { name: 'AbortError' });
   accepted(); await Promise.resolve();
   assert.deepEqual(calls, ['model_request', 'model_cancel']);
+});
+
+test('native cancel reports only the local receipt, even when stopped before registration', async () => {
+  for (const result of ['ack', 'reject', 'throw']) {
+    let accept;
+    const receipts = [], calls = [];
+    const fetcher = createDesktopModelFetch({
+      makeId: () => 'request-1', createChannel: () => ({}),
+      invoke(command, args) {
+        if (command === 'model_request') return new Promise(resolve => { accept = resolve; });
+        calls.push(args.id);
+        if (result === 'throw') throw Error('internal details');
+        return result === 'reject' ? Promise.reject(Error('internal details')) : Promise.resolve();
+      },
+    });
+    const controller = new AbortController();
+    const pending = fetcher('/api/model-connections/openai/chat', { method: 'POST', signal: controller.signal }, value => receipts.push(value));
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.deepEqual(receipts, []);
+    accept(); await setImmediate();
+    assert.deepEqual(calls, ['request-1']);
+    assert.deepEqual(receipts, [result === 'ack']);
+  }
 });
 
 test('reader cancellation and disposal abort native requests, late events do not revive them', async () => {
