@@ -217,7 +217,26 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     if (scopes.has(reference.projectId) || !target || (target.projectId ?? null) !== reference.projectId) invalid();
     scopes.add(reference.projectId);
   }
-  if (new TextEncoder().encode(JSON.stringify(output)).byteLength > maxBytes) throw failure('limit', '会话存档超过 20 MiB，请先备份。');
+  if (maxBytes !== Infinity) {
+    // Count the envelope (including []) and the commas between sessions exactly once.
+    const encoder = new TextEncoder();
+    const parts = output.sessions.length === 1 ? [output] : [{ ...output, sessions: [] }, ...output.sessions];
+    let bytes = output.sessions.length - 1;
+    let buffer;
+    for (const part of parts) {
+      const json = JSON.stringify(part);
+      // A single UTF-16 code unit contributes at most three UTF-8 bytes.
+      if (part === output && json.length * 3 <= maxBytes) break;
+      buffer ??= new Uint8Array(16 * 1024);
+      for (let offset = 0; offset < json.length;) {
+        const { read, written } = encoder.encodeInto(json.slice(offset), buffer);
+        bytes += written;
+        if (bytes > maxBytes) throw failure('limit', '会话存档超过 20 MiB，请先备份。');
+        // read counts UTF-16 units, so the next slice never splits a surrogate pair.
+        offset += read;
+      }
+    }
+  }
   return output;
 }
 
