@@ -58,7 +58,7 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
       const chip = element('button', item.title); chip.type = 'button'; chip.className = 'context-chip'; chip.prepend(createIcon(document, 'file-text')); chip.addEventListener('click', show); host.append(chip);
     }
     if (items.length) {
-      const notice = element('span', `${items.length} 项资料的正文将随消息发送给所选模型`);
+      const notice = element('span', `${items.length} 项资料的正文随新消息发给所选模型，重试或重新生成时发给原模型。`);
       notice.className = 'context-disclosure';
       host.append(notice);
     }
