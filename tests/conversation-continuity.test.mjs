@@ -8,6 +8,45 @@ import { createDemoResult } from '../desktop/design-previews/demo-result.js';
 
 const flushLive = () => new Promise(resolve => setImmediate(resolve));
 
+test('deferred session restoration mounts the new messages without first scrolling to the bottom', () => {
+  const app = harness([]);
+  app.scroll.scrollHeight = 3200;
+  app.scroll.clientHeight = 400;
+  const messages = turns();
+  let top = 0;
+  const writes = [];
+  Object.defineProperty(app.scroll, 'scrollTop', {
+    configurable: true,
+    get: () => top,
+    set(value) {
+      writes.push(value);
+      top = Math.min(value, app.scroll.scrollHeight - app.scroll.clientHeight);
+    },
+  });
+  app.view.replaceMessages(messages, { followLatest: true });
+  assert.equal(top, 2800);
+  writes.length = 0;
+
+  const saved = { scrollTop: 340, followLatest: false };
+  app.view.replaceMessages(messages, saved, { deferViewRestore: true });
+  assert.equal(app.list.children.length, messages.length);
+  assert.deepEqual(writes, []);
+  app.scroll.clientHeight = 290;
+  app.view.setDraft('另一份草稿\n第二行\n第三行');
+  assert.deepEqual(writes, []);
+  app.view.restoreViewState(saved);
+  assert.deepEqual(writes, [340]);
+  assert.equal(app.view.getViewState().followLatest, false);
+  assert.equal(app.jumpButton.hidden, false);
+
+  app.view.replaceMessages(messages, { followLatest: true }, { deferViewRestore: true });
+  app.view.restoreViewState({ followLatest: true });
+  assert.deepEqual(writes, [340, 3200]);
+  assert.equal(app.view.getViewState().followLatest, true);
+  assert.equal(app.jumpButton.hidden, true);
+  app.view.destroy();
+});
+
 test('an empty workbench restores its heading and never offers a latest-message jump', () => {
   const app = harness([]);
   app.scroll.scrollHeight = 1400;
