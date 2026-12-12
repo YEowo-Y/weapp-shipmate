@@ -277,8 +277,6 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         : '保存失败，当前内容仍在本页。请重试或下载备份；不会覆盖已保存的其他版本。';
     if (returnFocus) input.focus({ preventScroll: true });
   }
-  /** @type {Pick<Session, 'draftView' | 'viewState'>} */
-  let restoredDefaults = {};
   function restore() {
     if (activeDialog?.dataset.kind === 'find' && activeDialog.dataset.sessionId !== currentSessionId) activeDialog.close();
     restoring = true;
@@ -289,11 +287,6 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     restoring = false; renderTitle(); notifySession();
     // The host can change scroll geometry when it hides the empty state.
     conversation.restoreViewState(session.viewState);
-    // A new session has no saved views. Its actual default caret and viewport depend on layout.
-    if (projectScoped) restoredDefaults = {
-      draftView: session.draftView == null ? conversation.getDraftState().draftView : undefined,
-      viewState: session.viewState == null ? conversation.getViewState() : undefined,
-    };
   }
   input.disabled = sendButton.disabled = false;
   conversation = mountConversation({ ...conversationOptions, input, sendButton, scroll, list, status, jumpButton,
@@ -689,32 +682,6 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 256)) throw new Error('无效的项目列表');
     knownProjects = new Set(ids);
   }
-  // Messages and metadata schedule saves. A caret, scroll position or draft can change
-  // before its DOM event, so also compare the live editor with the saved one.
-  /** @param {Pick<Session, 'draft' | 'draftView' | 'edit' | 'modelSelection' | 'viewState'>} session */
-  function editorKey({ draft, draftView, edit, modelSelection, viewState }) {
-    return JSON.stringify([draft, draftView, edit, modelSelection, viewState], (_, value) =>
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
-  }
-  async function unchangedSelection() {
-    const before = persistence?.getState();
-    if (before?.state !== 'saved' || before.dirty || input.value !== current().draft) return false;
-    // Keep the cross-window revision check. A failed read must fail selection
-    // so the project UI offers a retry without turning the failure into a write.
-    const record = await store.load();
-    const after = persistence?.getState();
-    if (disposed || after?.state !== 'saved' || after.dirty || after.revision !== before.revision ||
-        record.revision !== before.revision || record.snapshot?.currentSessionId !== currentSessionId) return false;
-    const snapshot = record.snapshot;
-    if (!snapshot.projectCurrentSessions?.some(ref => ref.projectId === activeProjectId && ref.sessionId === currentSessionId)) return false;
-    const saved = snapshot.sessions.find(session => session.id === currentSessionId);
-    return !!saved && editorKey({
-      ...saved, draftView: saved.draftView ?? restoredDefaults.draftView, viewState: saved.viewState ?? restoredDefaults.viewState,
-    }) === editorKey({
-      ...conversation.getDraftState(), modelSelection: conversation.getModelSelection(), viewState: conversation.getViewState(),
-    });
-  }
   /** @param {string | null} projectId @param {boolean} associate */
   async function changeProject(projectId, associate) {
     if (!projectScoped || disposed || mutationBusy || temporaryMode ||
@@ -722,10 +689,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     setMutationBusy(true);
     try {
       const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
-      if (projectId === activeProjectId && !needsReconcile) {
-        if (!associate && await unchangedSelection()) return true;
-        return await flush();
-      }
+      if (projectId === activeProjectId && !needsReconcile) return await flush();
       conversation.stop();
       if (!await flush() || disposed) return false;
       const snapshot = normalizeSessionSnapshot(capture());
