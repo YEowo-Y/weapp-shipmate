@@ -1436,8 +1436,15 @@ export function mountConversation(options) {
       lastPlan = null;
       pendingEdit = null;
       announce('');
-      render({ forceBottom: true });
-      if (!deferViewRestore) restoreViewState(saved);
+      if (deferViewRestore) {
+        // The host restores the new view after sizing the draft. Until then a
+        // resize must not follow the old session to the bottom and trigger a save.
+        viewport = null;
+        mountMessageWindow();
+      } else {
+        render({ forceBottom: true });
+        restoreViewState(saved);
+      }
       updateControls(CONVERSATION_STATES.IDLE);
       emitMessages();
     },
