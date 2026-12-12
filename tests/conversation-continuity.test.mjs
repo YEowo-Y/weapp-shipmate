@@ -415,6 +415,10 @@ for (const providerId of ['anthropic', 'google']) {
     requests[0].onDelta('partial');
     app.view.stop(); await flushLive();
     assert.equal(requests[0].signal.aborted, true);
+    assert.match(app.status.textContent, /已停止接收.*后台取消未确认/);
+    const article = app.list.querySelector('.msg--agent');
+    assert.match(article.textContent, /已停止接收/);
+    assert.doesNotMatch(article.textContent, /已生成回答|已停止 ·/);
     requests[0].onDelta('late'); await flushLive();
     assert.equal(app.view.getMessages().at(-1).text, 'partial');
     app.view.retry(); await flushLive();
@@ -423,6 +427,37 @@ for (const providerId of ['anthropic', 'google']) {
     app.view.destroy();
   });
 }
+
+test('a stopped local guide keeps its stop note alongside its local provenance', () => {
+  const app = harness([{ ...guideMessage('stopped'), text: '', branchNote: '本机上线清单' }]);
+  assert.match(app.list.textContent, /本机上线清单/);
+  assert.match(app.list.textContent, /已在输出前停止/);
+  assert.doesNotMatch(app.list.textContent, /后台取消/);
+  app.view.destroy();
+});
+
+test('a native cancel receipt only updates its own stopped model turn and never asserts remote completion', async () => {
+  const requests = [];
+  const app = harness([], { transport: args => { requests.push(args); return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: 'First' }); await flushLive();
+  app.view.stop();
+  assert.match(app.status.textContent, /已停止接收.*后台取消未确认/);
+  assert.doesNotMatch(app.list.textContent, /已保留生成内容/);
+  requests[0].onCancelResult(false);
+  assert.match(app.status.textContent, /取消请求失败.*后台取消未确认/);
+  app.view.retry(); await flushLive();
+  app.view.stop();
+  requests[1].onCancelResult(true);
+  assert.match(app.status.textContent, /本机已响应.*后台取消未确认/);
+  const latest = app.status.textContent;
+  requests[0].onCancelResult(false);
+  assert.equal(app.status.textContent, latest);
+  app.view.replaceMessages([]);
+  requests[1].onCancelResult(false);
+  assert.equal(app.status.textContent, '');
+  app.view.destroy();
+});
 
 test('model selection is explicit, refuses busy changes and resets session history', async () => {
   const requests = [];
@@ -1465,6 +1500,15 @@ test('canceling a restored edit recovers its own references and scenario; regene
   assert.deepEqual(app.view.getMessages().find(message => message.id === 'u').references, ['source.json']);
   assert.equal(context.pendingScenario, 'tool-failure'); app.view.destroy();
 });
+test('live composer describes the selected model without contradicting the desktop attachment list', () => {
+  const app = harness([]);
+  app.view.setModelSelection({ providerId: 'openai', model: 'a', label: '测试模型' });
+  const hint = app.input.closest('.composer').querySelector('.agent-composer__hint');
+  assert.match(hint.textContent, /测试模型/);
+  assert.doesNotMatch(hint.textContent, /不发送引用文件|仅发送本会话真实文本/);
+  app.view.destroy();
+});
+
 test('visible composer hint reflects idle, edit and busy state without promising a queue', () => {
   const app = harness(turns()); const hint = app.input.closest('.composer').querySelector('.agent-composer__hint');
   assert.match(hint.textContent, /Enter 发送/);
@@ -2000,6 +2044,8 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   assert.equal(message.parts[3].tool.state, 'canceled');
   active.onToolEvent({ type: 'tool-output-available', toolCallId: 'two', output: result });
   assert.equal(message.parts[3].tool.state, 'canceled');
+  assert.match(app.list.textContent, /未收到结果/);
+  assert.doesNotMatch(app.list.textContent, /已生成回答|已停止 ·|已停止；未完成/);
   assert.doesNotMatch(app.list.textContent, /演示|示例/);
 });
 
