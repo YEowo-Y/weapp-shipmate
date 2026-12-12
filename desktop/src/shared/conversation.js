@@ -680,7 +680,7 @@ export function mountConversation(options) {
     if (!hint) return;
     const busy = isConversationActive(state), sendKey = options.getSendShortcut?.() === 'mod-enter' ? 'Ctrl / ⌘ + Enter' : 'Enter';
     hint.textContent = busy ? '可继续写草稿，回复完成后发送 · Shift + Enter 换行' : pendingEdit ? `${sendKey} 发送修改 · Esc 取消 · 原版本保留` : `${sendKey} 发送 · Shift + Enter 换行`;
-    if (modelSelection) hint.textContent += ` · ${modelSelection.label} · 仅发送本会话真实文本，不发送引用文件`;
+    if (modelSelection) hint.textContent += ` · ${modelSelection.label}`;
     if (busy && assistantMessage()?.guide) hint.textContent = '正在本机生成上线清单 · 不调用模型 · 草稿和模型选择保持不变';
     if (options.recordOnly) hint.textContent = pendingEdit ? `${sendKey} 保存修改 · Esc 取消 · 原版本保留` : `${sendKey} 保存记录 · Shift + Enter 换行 · 不调用模型`;
   }
@@ -736,7 +736,7 @@ export function mountConversation(options) {
       const summary = article?.querySelector('.run-trace summary');
       if (summary) {
         const label = summary.querySelector?.('.run-trace__label');
-        (label || summary).textContent = formatTraceLabel(current.trace);
+        (label || summary).textContent = formatTraceLabel(current.trace, Boolean(current.live));
         const trace = /** @type {HTMLDetailsElement} */ (summary.parentElement);
         trace.dataset.state = current.trace.state;
         trace.dataset.tone = getRunPresentation(current.trace.state).tone;
@@ -862,7 +862,15 @@ export function mountConversation(options) {
     eventTarget: options.eventTarget,
     schedule: options.schedule,
     cancelSchedule: options.cancelSchedule,
-    transport: options.transport,
+    transport: options.transport && (request => {
+      const turn = assistantMessage();
+      return options.transport?.({ ...request, onCancelResult(acknowledged) {
+        // A delayed bridge receipt must never overwrite a newer notice, turn or session.
+        if (destroyed || !request.signal.aborted || !turn || turn !== assistantMessage() || turn.status !== 'stopped'
+            || status.dataset.announcement !== 'run' || status.textContent !== getRunAnnouncement('stopped', turn)) return;
+        announce(acknowledged ? '已停止接收。本机已响应取消请求，后台取消未确认。' : '已停止接收。取消请求失败，后台取消未确认。', 'run');
+      } });
+    }),
     guideTransport: options.guideTransport,
   });
 
