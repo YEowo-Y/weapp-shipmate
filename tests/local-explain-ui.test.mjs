@@ -183,6 +183,17 @@ test('closing a native surface cancels pending work without clearing input or mo
   done.suspend(); assert.equal(done.nodes.rjResult.hidden, false);
 });
 
+test('binding a project with a blank rejection query leaves the idle status empty', () => {
+  const { nodes, reset } = explainHarness();
+  for (const value of ['', '  ']) {
+    nodes.rjInput.value = value;
+    reset();
+    assert.equal(nodes.rjStatus.dataset.state, 'idle');
+    assert.equal(nodes.rjStatus.textContent, '');
+    assert.equal(nodes.rjInput.value, value);
+  }
+});
+
 test('switching projects clears a completed rejection report and discards pending results while preserving the query', async () => {
   const saved = [];
   const done = explainHarness(undefined, { saveResult: text => { saved.push(text); return { ok: true }; } });
