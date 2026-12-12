@@ -159,7 +159,8 @@ function createProjectToolCard(doc, tool, context) {
   card.open = tool.state === 'fail';
   const header = element(doc, 'summary', 'tool-details__header');
   header.append(toolIndicator(doc, tool.state));
-  header.append(element(doc, 'span', 'tool-details__title', tool.label), badge(doc, imported ? { label: `历史记录：${getToolPresentation(tool.state).label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : getToolPresentation(tool.state)));
+  const state = tool.state === 'canceled' ? { label: '未收到结果', tone: 'neutral' } : getToolPresentation(tool.state);
+  header.append(element(doc, 'span', 'tool-details__title', tool.label), badge(doc, imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : state));
   const body = element(doc, 'div', 'tool-details__body');
   body.append(element(doc, 'p', 'tool-identity', imported ? '导入历史 · 尚未核验本机报告' : '项目只读工具 · 打开报告前将核验本机记录'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
@@ -180,7 +181,7 @@ function createProjectToolCard(doc, tool, context) {
     const open = action(doc, '查找并核验本机报告', 'open-artifact', context.messageId || '');
     open.dataset.artifactId = result.artifactId; body.append(open);
     body.append(element(doc, 'p', 'component-caption', imported ? '以上为备份中的历史摘要，不证明本机已执行或报告仍存在。会话备份不包含完整本机成果；如无法找到，请在原设备导出报告，或关联项目后重新检查。' : '以上为工具返回的摘要；本机成果关联将在打开时核验，不能替代人工核对。'));
-  } else body.append(element(doc, 'p', 'tool-output-message', context.error?.message || (tool.state === 'canceled' ? '已停止；未完成的工具不会自动重试。' : tool.state === 'fail' ? '工具未完成，请查看执行错误。' : '等待本机工具返回结果…')));
+  } else body.append(element(doc, 'p', 'tool-output-message', context.error?.message || (tool.state === 'canceled' ? '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。' : tool.state === 'fail' ? '工具未完成，请查看执行错误。' : '等待本机工具返回结果…')));
   card.append(header, body); return card;
 }
 
@@ -355,7 +356,7 @@ const LIVE_RUN_STATES = new Set(['working', 'streaming']);
 const TOOL_STATES = new Set(['running', 'success', 'fail', 'canceled']);
 /** @param {SessionMessage['status']} state */
 export function isLiveRun(state) { return state !== undefined && LIVE_RUN_STATES.has(state); }
-/** @param {Pick<RenderMessage, 'status' | 'parts' | 'tool' | 'text' | 'error'>} message */
+/** @param {Pick<RenderMessage, 'status' | 'parts' | 'tool' | 'text' | 'error' | 'live'>} message */
 export function getTraceSteps(message) {
   const live = isLiveRun(message.status);
   /** @type {RenderPart[]} */
@@ -364,12 +365,13 @@ export function getTraceSteps(message) {
   const steps = [{ label: '已接收请求', phase: 'success' }];
   for (const part of parts) {
     if (part.type !== 'tool' || !part.tool?.state || !TOOL_STATES.has(part.tool.state)) continue;
-    steps.push({ label: `${part.tool.label || '工具'} · ${getToolPresentation(part.tool.state).label}`, phase: getToolPhase(part.tool.state).phase });
+    const label = part.tool.kind === 'project' && part.tool.state === 'canceled' ? '未收到结果' : getToolPresentation(part.tool.state).label;
+    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase: getToolPhase(part.tool.state).phase });
   }
   const hasText = parts.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim()) || Boolean(message.text?.trim());
   if (live) steps.push({ label: hasText ? '正在撰写回答' : '正在准备', phase: 'running' });
-  else if (hasText) steps.push({ label: '已生成回答', phase: 'success' });
-  if (message.status === 'stopped') steps.push({ label: '已停止', phase: 'error' });
+  else if (hasText) steps.push({ label: message.status === 'stopped' && message.live ? '已收到部分回复' : '已生成回答', phase: 'success' });
+  if (message.status === 'stopped') steps.push({ label: message.live ? '已停止接收，后台取消未确认' : '已停止', phase: 'error' });
   if (message.status === 'error' || message.error) steps.push({ label: '本次执行未完成', phase: 'error' });
   return steps;
 }
@@ -391,7 +393,7 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   const indicator = element(doc, 'span', 'run-trace__indicator');
   indicator.setAttribute('aria-hidden', 'true');
   indicator.append(element(doc, 'span'), element(doc, 'span'), element(doc, 'span'));
-  summary.append(indicator, element(doc, 'span', 'run-trace__label', formatTraceLabel(trace)), createIcon(doc, 'chevron-right', 'run-trace__chevron'));
+  summary.append(indicator, element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')), createIcon(doc, 'chevron-right', 'run-trace__chevron'));
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
     const list = element(doc, 'ol', 'run-trace__steps');
@@ -489,7 +491,10 @@ export function createMessage(doc, message, { canRegenerate = false } = {}) {
     progress.append(element(doc, 'span', '', message.status === 'working' ? '正在准备…' : '正在生成…'));
     article.append(progress);
   }
-  if (message.status === 'stopped') article.append(element(doc, 'p', 'branch-note', message.text ? '已停止 · 已保留生成内容' : '已在输出前停止'));
+  if (message.status === 'stopped' && (!message.live || !message.branchNote)) {
+    const note = message.live ? (message.text ? '已保留部分回复' : '未收到回复正文') : (message.text ? '已停止 · 已保留生成内容' : '已在输出前停止');
+    article.append(element(doc, 'p', 'branch-note', note));
+  }
   if (message.status === 'complete' && message.guide && validateGuideResult(message.structuredResult).ok) article.append(createGuideResultCard(doc, message.structuredResult, { messageId: message.id, input: message.guide, provenance: message.provenance }));
   if (!message.guide && message.status === 'complete' && message.structuredResult && validateDemoResult(message.structuredResult).ok) article.append(createResultCard(doc, message.structuredResult));
   if (message.fact) {
