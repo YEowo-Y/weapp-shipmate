@@ -31,8 +31,12 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   const win = node(doc); win.location = { reload() { win.reloaded = true; } }; doc.defaultView = win;
   const host = node(doc), input = node(doc), scroll = node(doc), writes = [], lifecycle = [], hooks = [], dataDialogs = [], dataPanels = [];
   const restoredViews = [];
-  const store = { async load() { if (loadError) throw new Error('offline'); return { revision: 3, snapshot: loaded }; },
-    async save(snapshot, revision) { if (typeof saveError === 'function' ? saveError() : saveError) throw Object.assign(new Error('Conflict'), { code: 'conflict' }); writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: revision + 1 }; }, close() {} };
+  let revision = 3;
+  const store = { async load() { if (loadError) throw new Error('offline'); return { revision, snapshot: writes.at(-1) ?? loaded }; },
+    async save(snapshot, expected) {
+      if (expected !== revision || (typeof saveError === 'function' ? saveError() : saveError)) throw Object.assign(new Error('Conflict'), { code: 'conflict' });
+      writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: ++revision };
+    }, close() {} };
   const context = vm.createContext({ createSessionStore: () => store, createSessionPersistence, literalSessionQuery, sessionMatch,
     normalizeSessionSnapshot: value => JSON.parse(JSON.stringify(value)), createIcon, createActionButton, bindActionMenu,
     openSessionDataDialog(options) { dataDialogs.push(options); return { node: node(doc, 'dialog') }; },
@@ -62,7 +66,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   const args = { host, input, layout, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
     onSessionChange(session) { lifecycle.push(session.id); onSessionChange?.(session, scroll); } };
   const mounting = context.mountSessionWorkspace(args);
-  return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
+  return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
 }
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const find = (root, action) => [root, ...root.children.flatMap(child => flatten(child))].find(item => item.dataset.action === action);
@@ -713,6 +717,92 @@ test('project switching preserves A/B drafts, remembers sessions after reload an
   restored.setKnownProjects(['a', 'b']); await restored.selectProject('b');
   assert.equal(reload.args.input.value, 'Draft B');
   workspace.destroy(); restored.destroy();
+});
+
+test('the first reselect accepts the rendered defaults of a fresh session without an initial flush', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  const editor = workspace.conversation;
+  const getDraft = editor.getDraftState;
+  let top = 0;
+  editor.getDraftState = () => ({ ...getDraft(), draftView: { selectionStart: 0, selectionEnd: 0, selectionDirection: 'none', scrollTop: 0 } });
+  editor.getViewState = () => ({ scrollTop: top, followLatest: true, readingDetails: false, disclosures: [] });
+  workspace.setKnownProjects(['a']); assert.equal(await workspace.selectProject('a'), true);
+  const writes = app.writes.length;
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.length, writes);
+  top = 48;
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 48);
+  workspace.destroy();
+});
+
+test('reselecting a clean project leaves its saved revision untouched', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a');
+  app.args.input.value = 'Saved draft'; await workspace.flush();
+  const writes = app.writes.length;
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.length, writes);
+  assert.equal(app.args.input.value, 'Saved draft');
+  workspace.destroy();
+});
+
+test('same-project reselection persists unsignaled draft and view changes, including during a read', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.args.input.value = 'Unsignaled draft';
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.at(-1).sessions[0].draft, 'Unsignaled draft');
+  const getDraft = workspace.conversation.getDraftState;
+  workspace.conversation.getDraftState = () => ({ ...getDraft(), draftView: { selectionStart: 2, selectionEnd: 5, scrollTop: 8 } });
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.deepEqual(app.writes.at(-1).sessions[0].draftView, { selectionStart: 2, selectionEnd: 5, scrollTop: 8 });
+  const pending = workspace.selectProject('a');
+  workspace.conversation.restoreViewState({ scrollTop: 99, followLatest: false });
+  assert.equal(await pending, true);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 99);
+  workspace.destroy();
+});
+
+test('same-project reselection waits for a queued save and reports its conflict', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.setSaveError(true);
+  app.args.input.value = 'Keep this'; app.args.input.fire('input');
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.equal(app.args.input.value, 'Keep this');
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  workspace.destroy();
+});
+
+test('same-project read or capture failures let the project UI offer a retry without writing', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  const writes = app.writes.length;
+  app.setLoadError(true);
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.equal(app.writes.length, writes);
+  app.setLoadError(false);
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.length, writes);
+  const readView = workspace.conversation.getViewState;
+  workspace.conversation.getViewState = () => { throw new Error('Unable to capture'); };
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.equal(app.writes.length, writes);
+  workspace.conversation.getViewState = readView;
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.length, writes);
+  workspace.destroy();
+});
+
+test('same-project reselection detects a remote save even with a clean local editor', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.advanceRevision();
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  assert.equal(await workspace.selectProject('a'), false);
+  workspace.destroy();
 });
 
 test('failed project association preserves original metadata and draft', async () => {
