@@ -23,8 +23,13 @@ const aborted = () => new DOMException('请求已取消。', 'AbortError');
 export function createDesktopModelFetch({ invoke, createChannel, makeId = () => globalThis.crypto.randomUUID(), timeoutMs = 150000 }) {
   /** @type {Set<() => void>} */
   const active = new Set();
-  /** @param {RequestInfo | URL} path @param {RequestInit} [init] @returns {Promise<Response>} */
-  const fetcher = (path, init = {}) => {
+  /**
+   * @param {RequestInfo | URL} path
+   * @param {RequestInit} [init]
+   * @param {(acknowledged: boolean) => void} [onCancelResult] Local bridge receipt only.
+   * @returns {Promise<Response>}
+   */
+  const fetcher = (path, init = {}, onCancelResult) => {
     const method = (init.method || 'GET').toUpperCase();
     if (typeof path !== 'string' || !(method === 'GET' && path === BASE || method === 'POST' && (ROUTE.test(path) || OAUTH.test(path) || AGENT_PROVIDERS.some(provider => path === `${BASE}/${provider}/agent`) || path === `${BASE}/tools/explain`))) {
       return Promise.reject(new Error('桌面模型请求不受支持。'));
@@ -46,9 +51,13 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
       /** @type {ReadableStreamDefaultController<Uint8Array> | undefined} */
       let stream;
       let accepted = false, finished = false, hasHeaders = false, cancelPending = false, received = 0;
+      async function requestCancel() {
+        try { await invoke('model_cancel', { id }); return true; }
+        catch { return false; }
+      }
       const cancelNative = () => {
         cancelPending = true;
-        if (accepted) void Promise.resolve(invoke('model_cancel', { id })).catch(() => {});
+        if (accepted) void requestCancel().then(onCancelResult).catch(() => {});
       };
       const cleanup = () => {
         clearTimeout(timer);
