@@ -18,7 +18,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
     contextNode,
     placeholder: '与上线船友协作…', hint: 'Enter 发送 · Shift + Enter 换行',
   });
-  const context = mountChatContext(contextNode, root.querySelector('.agent-composer__add') as HTMLButtonElement, () => sendButton.dataset.mode === 'stop');
+  const context = mountChatContext(contextNode, root.querySelector('.agent-composer__add') as HTMLButtonElement, () => sendButton.dataset.mode === 'stop', input);
   const agentTools = mountAgentTools(root, () => sendButton.dataset.mode === 'stop');
   let activeProjectId: string | null = null, selectionRevision = 0, disposed = false, resultsPending = false;
   let models: ReturnType<typeof mountModelConnections> | undefined;
@@ -40,7 +40,9 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
           const revision = selectionRevision;
           const request = await context.prepare(args);
           if (disposed || revision !== selectionRevision || args.signal?.aborted) throw Object.assign(new Error('发送已停止或会话已切换。'), { name: 'AbortError' });
-          return streamChat(agentTools.prepare(request), { fetcher: desktopModelFetch });
+          return streamChat(agentTools.prepare(request), {
+            fetcher: (url, init) => desktopModelFetch(url, init, init?.method === 'POST' ? args.onCancelResult : undefined),
+          });
         },
         onModelRequired: () => openSettings(input),
         async onOpenArtifact(artifactId: string, expected: { runId: string; kind: Artifact['kind']; projectRevision: number; contextRevision: number }) {
