@@ -54,6 +54,7 @@ test('composer discloses the selected file, report and memory without exposing t
   await h.show();
   h.node('desktop-context-file').listeners.click(); await setImmediate();
   assert.match(h.host.textContent, /1 项资料.*正文.*模型/);
+  assert.match(h.host.textContent, /新消息.*所选模型.*重试.*重新生成.*原模型/);
   assert.equal(h.host.hidden, false);
   assert.ok(h.host.id);
   assert.equal(h.input.getAttribute('aria-describedby'), 'desktopInput-hint ' + h.host.id);
