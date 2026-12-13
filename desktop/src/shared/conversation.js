@@ -89,7 +89,8 @@ const isAgentResult = value => validateAgentResult(value).ok;
  * @param {ConversationOptions & {
  *   input: HTMLTextAreaElement; sendButton: HTMLButtonElement; scroll: HTMLElement;
  *   list: HTMLElement; status: HTMLElement; jumpButton: HTMLElement;
- *   deferInitialRender?: boolean; onStreamMessage?: (message: ConversationMessage) => void;
+ *   deferInitialRender?: boolean; onStreamMessage?: (message: ConversationMessage, pendingFrame: boolean) => void;
+ *   onStreamFrame?: () => void;
  * }} options
  */
 export function mountConversation(options) {
@@ -559,9 +560,13 @@ export function mountConversation(options) {
   }
 
   function cancelStreamFrame() {
-    if (streamFrame !== null) view?.cancelAnimationFrame?.(streamFrame);
+    const frame = streamFrame;
     streamFrame = null;
     dirtyTextParts.clear();
+    if (frame !== null) {
+      view?.cancelAnimationFrame?.(frame);
+      options.onStreamFrame?.();
+    }
   }
 
   /** @param {ConversationMessage} message */
@@ -845,12 +850,12 @@ export function mountConversation(options) {
           const frame = view.requestAnimationFrame(() => {
             if (streamFrame !== frame) return;
             streamFrame = null;
-            drawStreamText(message);
+            try { drawStreamText(message); } finally { options.onStreamFrame?.(); }
           });
           streamFrame = frame;
         }
       }
-      if (message && message === messages.at(-1) && options.onStreamMessage) options.onStreamMessage({ ...message });
+      if (message && message === messages.at(-1) && options.onStreamMessage) options.onStreamMessage({ ...message }, streamFrame !== null);
       else emitMessages();
     }
     if (event.type === 'complete') {
@@ -1275,17 +1280,37 @@ export function mountConversation(options) {
       const card = article?.querySelector('[data-component="guide-result"]');
       if (card) restoreGuideViewState(card, item.state);
     }
+    // Build each article's index only for this restore. A single answer can have
+    // hundreds of readers. Keep the first matching node, as with querySelector.
+    /** @param {string} selector @param {(node: HTMLElement) => string | undefined} keyOf */
+    function lookup(selector, keyOf) {
+      /** @type {Map<string, Map<string, HTMLElement>>} */
+      const indexes = new Map();
+      /** @param {string} messageId @param {string} key */
+      return (messageId, key) => {
+        const article = byId.get(messageId);
+        if (!article) return;
+        let index = indexes.get(messageId);
+        if (!index) {
+          index = new Map();
+          for (const node of /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll(selector))) {
+            const name = keyOf(node);
+            if (name !== undefined && !index.has(name)) index.set(name, node);
+          }
+          indexes.set(messageId, index);
+        }
+        return index.get(key);
+      };
+    }
     // Filtering opens matching stages; restore the user's current folds after its baseline.
+    const findDetail = lookup('details[data-component]', node => node.dataset.component);
     for (const item of saved?.disclosures || []) {
-      const article = byId.get(item.messageId);
-      const details = /** @type {NodeListOf<HTMLDetailsElement> | undefined} */ (article?.querySelectorAll('details[data-component]'));
-      const detail = [...(details || [])].find(node => node.dataset.component === item.component);
+      const detail = /** @type {HTMLDetailsElement | undefined} */ (findDetail(item.messageId, item.component));
       if (detail && detail.dataset.live !== 'true') detail.open = item.open;
     }
+    const findReader = lookup('.tool-result-json, [data-reading-key]', node => node.dataset.readingKey || 'tool-result-json');
     for (const item of saved?.readingPositions || []) {
-      const article = byId.get(item.messageId);
-      const readers = /** @type {NodeListOf<HTMLElement> | undefined} */ (article?.querySelectorAll('.tool-result-json, [data-reading-key]'));
-      const region = [...(readers || [])].find(node => (node.dataset.readingKey || 'tool-result-json') === item.key);
+      const region = findReader(item.messageId, item.key);
       if (region) { region.scrollTop = item.top; region.scrollLeft = item.left; }
     }
   }
