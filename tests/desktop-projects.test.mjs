@@ -165,7 +165,14 @@ test('failed conversation switch rolls native selection back without changing vi
   app.node('desktop-project-select').value = 'b'; await app.fire('desktop-project-select', 'change');
   assert.equal(app.controller.getActiveId(), 'a'); assert.equal(app.node('desktop-project-select').value, 'a');
   assert.deepEqual(app.calls.filter(c => c[0] === 'project_select').map(c => c[1].projectId), ['b', 'a']);
-  assert.match(app.node('project-status').textContent, /尚未保存/);
+  assert.match(app.node('project-status').textContent, /无法确认会话保存状态.*未切换.*重试/);
+});
+test('a failed session check at startup offers reload without claiming the user lost changes', async () => {
+  const app = harness({ beforeSelect: async () => false });
+  await app.controller.ready;
+  assert.equal(app.controller.isReady(), false);
+  assert.match(app.node('project-status').textContent, /如有保存提示.*重新加载项目/);
+  assert.doesNotMatch(app.node('project-status').textContent, /尚未保存/);
 });
 test('failed rollback disables actions until snapshot recovery', async () => {
   const app = harness({ beforeSelect: async id => id !== 'b', invoke: async (cmd, args) => { if (cmd === 'project_select' && args.projectId === 'a') throw Error('rollback unavailable'); } }); await app.controller.ready;
@@ -288,7 +295,7 @@ test('archive aborts if outgoing draft cannot save and restores selection after 
   let allow = false;
   const app = harness({ beforeSelect: async id => id !== null || allow, invoke: cmd => { if (cmd === 'project_archive_commit') throw Error('snapshot changed'); } });
   await app.controller.ready;
-  await assert.rejects(app.backupOptions.archive('a', 'token'), /尚未保存/);
+  await assert.rejects(app.backupOptions.archive('a', 'token'), /无法确认会话保存状态/);
   assert.equal(app.calls.some(([cmd]) => cmd === 'project_archive_commit'), false);
   allow = true; await assert.rejects(app.backupOptions.archive('a', 'token'), /snapshot changed/);
   assert.equal(app.controller.getActiveId(), 'a');

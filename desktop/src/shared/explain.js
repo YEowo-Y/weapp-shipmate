@@ -330,5 +330,9 @@ export function mountExplain(root, {
     download.removeEventListener('click', downloadResult);
     root.defaultView?.removeEventListener('pagehide', pageHidden);
   }
-  return { dispose, suspend() { resetActions(); if (active) pageHidden(); }, reset() { invalidate('idle', '项目已切换，输入已保留，请重新查询。', false); } };
+  return {
+    dispose,
+    suspend() { resetActions(); if (active) pageHidden(); },
+    reset() { invalidate('idle', input.value.trim() ? '项目已切换，输入已保留，请重新查询。' : '', false); },
+  };
 }

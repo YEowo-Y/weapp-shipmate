@@ -12,6 +12,7 @@ const deferredModules = [
   ['Right panel', 'desktop/src/shell/right-panel-renderer.tsx'],
   ['Explanation dialog', 'desktop/src/explain-dialog.ts'],
   ['Repair handoff', 'desktop/src/repair-handoff.ts'],
+  ['Repair handoff export', 'desktop/src/shared/repair-handoff.js'],
   ['Source freshness', 'desktop/src/source-freshness.ts'],
   ['Submission materials dialog', 'desktop/src/submission-materials-dialog.tsx'],
   ['Guide transport', 'desktop/src/shared/guide-transport.js'],

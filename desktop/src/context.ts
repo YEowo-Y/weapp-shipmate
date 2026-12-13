@@ -10,7 +10,10 @@ import './context.css';
 
 type Session = { id: string; projectId?: string | null };
 export type ContextItem = ChatContextItem;
-export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, isBusy: () => boolean) {
+export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, isBusy: () => boolean, input: HTMLTextAreaElement) {
+  const inputHint = input.getAttribute('aria-describedby');
+  host.id = 'desktop-context-attachments';
+  input.setAttribute('aria-describedby', [inputHint, host.id].filter(Boolean).join(' '));
   const state = createChatContext();
   let current: Session | null = null, revision = 0, disposed = false, pending = false;
   const memoryManager = mountProjectMemory({ getProjectId: () => current?.projectId ?? null, isBusy, onChange: () => { if (dialog.open) void loadSources(); } });
@@ -53,6 +56,11 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
       remove.addEventListener('click', () => { if (isBusy()) return; state.remove(item.id); render(); });
       row.append(summary, metadata, preview, remove); list.append(row);
       const chip = element('button', item.title); chip.type = 'button'; chip.className = 'context-chip'; chip.prepend(createIcon(document, 'file-text')); chip.addEventListener('click', show); host.append(chip);
+    }
+    if (items.length) {
+      const notice = element('span', `${items.length} 项资料的正文随新消息发给所选模型，重试或重新生成时发给原模型。`);
+      notice.className = 'context-disclosure';
+      host.append(notice);
     }
     host.hidden = !items.length;
     files.disabled = blocked(); add.disabled = blocked() || !reports.value; addMemory.disabled = blocked() || !memories.value; manageMemory.disabled = blocked();
@@ -100,7 +108,15 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
   reports.addEventListener('change', render); close.addEventListener('click', () => dialog.close());
   dismiss.addEventListener('click', () => dialog.close());
   return {
-    select(session: Session) { current = session; revision++; state.select(session); memoryManager.selectChanged(); if (dialog.open) dialog.close(); render(); },
+    select(session: Session) {
+      revision++;
+      // Streamed text also triggers session notifications. Keep the attachment DOM and its focus.
+      if (current?.id === session.id && current.projectId === session.projectId && !dialog.open) return;
+      current = { id: session.id, projectId: session.projectId };
+      state.select(current); memoryManager.selectChanged();
+      if (dialog.open) dialog.close();
+      render();
+    },
     openMemory(anchor?: HTMLElement | null) { if (!disposed && !isBusy()) memoryManager.open(anchor ?? button); },
     async prepare(request: ChatArgs) {
       const generation = revision, projectId = current?.projectId;
@@ -111,6 +127,11 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
       if (aborted()) throw Object.assign(new Error('发送已停止或会话已切换。'), { name: 'AbortError' });
       return state.prepare(request, fresh);
     },
-    destroy() { disposed = true; revision++; memoryManager.destroy(); state.clear(); button.removeEventListener('click', show); dialog.remove(); host.replaceChildren(); },
+    destroy() {
+      disposed = true; revision++; memoryManager.destroy(); state.clear();
+      button.removeEventListener('click', show); dialog.remove(); host.replaceChildren();
+      if (inputHint) input.setAttribute('aria-describedby', inputHint);
+      else input.removeAttribute('aria-describedby');
+    },
   };
 }

@@ -1,5 +1,6 @@
 /* global structuredClone, queueMicrotask, setImmediate */
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { createSessionStore, normalizeSessionSnapshot } from '../desktop/design-previews/session-store.js';
 import { parseSessionBackup, mergeSessionBackup } from '../desktop/design-previews/session-transfer.js';
@@ -51,6 +52,35 @@ test('guide results reuse their schema and retain safe tool/result display', () 
   result.items[0].signal = { pattern: ['备案'], present: true };
   assert.deepEqual(normalizeSessionSnapshot(value).sessions[0].messages[1].structuredResult, result);
   value.sessions[0].messages[1].structuredResult.items[0].severity = 'fabricated';
+  assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
+});
+
+test('restoring plain and empty-part messages still stops interrupted responses and expires reviews', () => {
+  const value = snapshot();
+  const messages = value.sessions[0].messages;
+  messages.push(
+    { id: 'a1', role: 'assistant', text: '第一段', status: 'streaming', review: { state: 'pending' } },
+    { id: 'a2', role: 'assistant', text: '第二段', parts: [], trace: { state: 'working' } },
+  );
+  const [, plain, empty] = normalizeSessionSnapshot(value, { restore: true }).sessions[0].messages;
+  assert.equal(plain.status, 'stopped');
+  assert.equal(plain.review.state, 'stale');
+  assert.equal(empty.status, 'stopped');
+  assert.equal(empty.trace.state, 'stopped');
+  assert.deepEqual(empty.parts, []);
+  assert.equal(messages[1].status, 'streaming');
+});
+
+test('project call limits apply independently to each message across interleaved text', () => {
+  const value = snapshot();
+  const call = toolCallId => ({ type: 'tool', tool: { kind: 'project', name: 'project_read', toolCallId, state: 'running' } });
+  const parts = [call('a'), { type: 'text', text: '进度' }, call('b')];
+  const messages = value.sessions[0].messages;
+  messages.push({ id: 'a1', role: 'assistant', text: '', parts }, { id: 'a2', role: 'assistant', text: '', parts: [call('a')] });
+  assert.deepEqual(normalizeSessionSnapshot(value), value);
+  messages[2].parts.push(call('a'));
+  assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
+  messages[2].parts = [call('a'), call('b'), call('c')];
   assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
 });
 
@@ -130,6 +160,67 @@ test('appended backups persist archive metadata, drafts and remapped messages af
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('conditional saves skip only identical records after CAS and wait for transaction completion', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const save = (value, revision) => store.save(value, revision, { ifChanged: true });
+  assert.deepEqual(await save(snapshot(), 0), { revision: 1 });
+  db.holdCommit = true;
+  let settled = false;
+  const pending = save(snapshot(), 1).then(result => { settled = true; return result; });
+  await tick();
+  assert.equal(settled, false);
+  db.holdCommit = false; db.releaseCommit();
+  assert.deepEqual(await pending, { revision: 1 });
+  assert.equal(db.commits, 1);
+  db.failNext = 'QuotaExceededError';
+  await assert.rejects(save(snapshot(), 1), code('quota'));
+  assert.deepEqual(await store.save(snapshot(), 1), { revision: 2 });
+  await assert.rejects(save(snapshot(), 1), code('conflict'));
+  assert.equal(db.commits, 2);
+  store.close();
+});
+
+test('conditional comparisons reach nested guide signals without skipping changes', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const value = snapshot(), result = runGuide({ subject_type: 'personal', collects_sensitive: false, has_server_domain: true });
+  result.items[0].signal = { pattern: ['备案'] };
+  const tool = { kind: 'guide', name: 'weapp_shipmate_guide', state: 'success' };
+  value.sessions[0].messages.push({ id: 'a', role: 'assistant', text: '', parts: [{ type: 'tool', tool, result }] });
+  await store.save(value, 0);
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 1 });
+  result.items[0].signal.pattern[0] = '域名';
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 2 });
+  assert.equal(db.commits, 2);
+  store.close();
+});
+
+test('conditional saves keep changed drafts, view state and messages, and sanitize old fields', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const value = snapshot(), session = value.sessions[0];
+  await store.save(value, 0);
+  let revision = 1;
+  for (const change of [
+    () => { session.draft = '草稿'; },
+    () => { session.viewState = { scrollTop: 210, followLatest: false }; },
+    () => { session.viewState.scrollTop = 810; },
+    () => { session.messages[0].text += 'changed'; },
+    () => { session.references = new Array(2); },
+    () => { session.references = new Array(1); },
+    () => { db.records.get('my-miniprogram').snapshot.sessions[0].extra = 1; },
+    () => { db.records.get('my-miniprogram').extra = 1; },
+  ]) {
+    change();
+    const write = await store.save(value, revision, { ifChanged: true });
+    assert.equal(write.revision, ++revision);
+    assert.deepEqual(db.records.get('my-miniprogram'), { revision, snapshot: value });
+  }
+  const record = db.records.get('my-miniprogram');
+  record.snapshot.sessions[0].messages[0].role = 'invalid';
+  await assert.rejects(store.save(value, revision, { ifChanged: true }), code('invalid'));
+  assert.equal(db.commits, revision);
+  store.close();
+});
+
 test('writes acknowledge only commit and survive closing/reopening by workspace', async () => {
   const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
   assert.deepEqual(await store.load(), { revision: 0, snapshot: null });
@@ -160,6 +251,24 @@ test('write abort and quota failures preserve previous record and revision', asy
   store.close();
 });
 
+test('sparse message parts fail validation before save, restore or export without overwriting history', async () => {
+  const value = snapshot();
+  value.sessions[0].messages.push({ id: 'a1', role: 'assistant', text: '', status: 'streaming', parts: new Array(1) });
+  for (const options of [{}, { restore: true }, { mode: 'export' }]) {
+    assert.throws(() => normalizeSessionSnapshot(value, options), code('invalid'));
+  }
+
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  await store.save(snapshot(), 0);
+  await assert.rejects(store.save(value, 1), code('invalid'));
+  assert.deepEqual(await store.load(), { revision: 1, snapshot: snapshot() });
+  db.records.set('my-miniprogram', { revision: 2, snapshot: value });
+  await assert.rejects(store.load(), code('invalid'));
+  await assert.rejects(store.save(snapshot(), 2), code('invalid'));
+  assert.deepEqual(db.records.get('my-miniprogram'), { revision: 2, snapshot: value });
+  store.close();
+});
+
 test('invalid stored records are preserved and cannot be overwritten by a fresh save', async () => {
   const db = fakeIDB(); db.records.set('my-miniprogram', { revision: 4, snapshot: { version: 2 } });
   const store = createSessionStore({ indexedDB: db });
@@ -180,6 +289,155 @@ test('numeric controller run IDs and tool metadata survive without changing iden
   const value = snapshot();
   value.sessions[0].messages.push({ id: 'a1', role: 'assistant', text: '', status: 'working', trace: { runId: 1, state: 'working', elapsedMs: 0 }, review: { state: 'pending', runId: 1 }, tool: { name: 'demo_preflight', label: 'Demo', state: null, parameters: { subject: 'personal', source: 'fixed-example', readOnly: true } } });
   assert.equal(normalizeSessionSnapshot(value).sessions[0].messages[1].trace.runId, 1);
+});
+
+test('UTF-8 limits match the exact serialized snapshot including escapes, commas and restored state', () => {
+  const input = snapshot();
+  input.projectCurrentSessions = [{ projectId: null, sessionId: 'session-1' }];
+  input.sessions.push({ id: 'session-2', title: '📌', messages: [], draft: 'a'.repeat(16381) + '🚢'.repeat(4200) + '中\n"\\\ud800' });
+  input.sessions[0].messages.push({ id: 'a1', role: 'assistant', status: 'streaming', text: '正在生成' });
+  for (const restore of [true, false]) {
+    const normalized = normalizeSessionSnapshot(input, { restore, maxBytes: Infinity });
+    const bytes = Buffer.byteLength(JSON.stringify(normalized));
+    assert.deepEqual(normalizeSessionSnapshot(input, { restore, maxBytes: bytes }), normalized);
+    assert.throws(() => normalizeSessionSnapshot(input, { restore, maxBytes: bytes - 1 }), code('limit'));
+  }
+});
+
+test('a small single-session save needs no UTF-8 scratch allocation when its upper bound fits', t => {
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const value = snapshot();
+  value.sessions[0].draft = '中🚢';
+  const ceiling = JSON.stringify(value).length * 3;
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: ceiling }), value);
+  assert.equal(into.mock.callCount(), 0);
+  const exact = Buffer.byteLength(JSON.stringify(value));
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: exact }), value);
+  assert.throws(() => normalizeSessionSnapshot(value, { maxBytes: exact - 1 }), code('limit'));
+});
+
+test('message history well below the storage limit needs no serialized copy or UTF-8 buffer', t => {
+  const value = snapshot();
+  value.sessions = Array.from({ length: 200 }, (_, i) => ({
+    id: 's' + i, title: '主题', draft: '', references: [], pendingScenario: 'normal',
+    messages: Array.from({ length: 20 }, (_, j) => ({
+      id: 'm-' + i + '-' + j, role: j % 2 ? 'user' : 'assistant', text: '测'.repeat(512),
+    })),
+  }));
+  value.currentSessionId = 's0';
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const encode = t.mock.method(globalThis.TextEncoder.prototype, 'encode');
+  const stringify = t.mock.method(JSON, 'stringify');
+  const actual = normalizeSessionSnapshot(value);
+  assert.equal(into.mock.callCount(), 0);
+  assert.equal(encode.mock.callCount(), 0);
+  assert.equal(stringify.mock.calls.some(({ arguments: [part] }) => part !== null && typeof part === 'object'), false);
+  assert.deepEqual(actual, value);
+});
+
+test('long text that fits the three-byte bound avoids encoding while controls and lone surrogates stay exact', t => {
+  const input = snapshot();
+  const message = input.sessions[0].messages[0];
+  message.text = '问题\t"\\\r\n'.repeat(4096);
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const limit = message.text.length * 3 + 4096;
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: limit }), input);
+  assert.equal(into.mock.callCount(), 0);
+  for (const unit of ['\0', '\u000b', '\u001f', '\ud800', '\udfff']) {
+    message.text = unit.repeat(4096);
+    const bytes = Buffer.byteLength(JSON.stringify(input));
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+    assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), input);
+  }
+});
+
+test('near the limit the exact JSON bytes decide even for escaped and nested message history', () => {
+  const value = snapshot();
+  value.sessions.push({ id: 'second', title: '\ud800', draft: '🚢', messages: [] });
+  const escapeHeavy = '\0'.repeat(24000) + '\u001f\ud800"\\中🚢\n';
+  value.sessions[0].messages.push({
+    id: 'reply', role: 'assistant', text: escapeHeavy, status: 'streaming',
+    parts: [{ type: 'text', text: escapeHeavy }], trace: { state: 'working', elapsedMs: 1e-7 },
+    review: { state: 'pending', files: ['app.json', escapeHeavy.slice(0, 100)] },
+  });
+  for (const restore of [false, true]) {
+    const expected = normalizeSessionSnapshot(value, { restore, maxBytes: Infinity });
+    const size = Buffer.byteLength(JSON.stringify(expected));
+    assert.deepEqual(normalizeSessionSnapshot(value, { restore, maxBytes: size }), expected);
+    assert.throws(() => normalizeSessionSnapshot(value, { restore, maxBytes: size - 1 }), code('limit'));
+  }
+});
+
+test('capacity checks account for inherited JSON conversion and empty array slots', () => {
+  class ExpandedReferences extends Array {
+    toJSON() { return ['文'.repeat(2000)]; }
+  }
+  for (const references of [new ExpandedReferences('one'), new Array(500)]) {
+    const input = snapshot();
+    input.sessions[0].references = references;
+    const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+    const bytes = Buffer.byteLength(JSON.stringify(normalized));
+    assert.ok(bytes > 1024);
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: 1024 }), code('limit'));
+    assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+  }
+});
+
+test('a custom array mapping to NaN is counted at its serialized null size', () => {
+  class NumericReferences extends Array {
+    map(fn) { return Array.from(super.map(fn), Number); }
+  }
+  const input = snapshot();
+  const references = new NumericReferences(500).fill('x');
+  input.sessions[0].references = references;
+  input.sessions[0].messages[0].references = references;
+  const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+  const bytes = Buffer.byteLength(JSON.stringify(normalized));
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+});
+
+test('multiple sessions with custom JSON conversion are measured as one archive', () => {
+  class SessionList extends Array {
+    toJSON() { return this.map(item => ({ ...item, draft: '文'.repeat(1000) })); }
+  }
+  const input = snapshot();
+  input.sessions = new SessionList(input.sessions[0], { id: 'second', title: '第二条', draft: '', messages: [] });
+  const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+  const bytes = Buffer.byteLength(JSON.stringify(normalized));
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: 1024 }), code('limit'));
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+});
+
+test('storage checks avoid a workspace-sized UTF-8 allocation and reuse bounded scratch space', t => {
+  const input = snapshot();
+  input.sessions = Array.from({ length: 32 }, (_, i) => ({
+    id: 's' + i, title: '主题', draft: '文🚢'.repeat(6000), messages: [],
+  }));
+  input.currentSessionId = 's0';
+  const encoder = globalThis.TextEncoder.prototype;
+  const { encode, encodeInto } = encoder;
+  const buffers = new Set();
+  let largest = 0, measured = 0;
+  t.mock.method(encoder, 'encode', function (text) {
+    const output = encode.call(this, text);
+    largest = Math.max(largest, output.byteLength);
+    measured += output.byteLength;
+    return output;
+  });
+  t.mock.method(encoder, 'encodeInto', function (text, buffer) {
+    buffers.add(buffer);
+    largest = Math.max(largest, buffer.byteLength);
+    const result = encodeInto.call(this, text, buffer);
+    measured += result.written;
+    return result;
+  });
+  const output = normalizeSessionSnapshot(input);
+  assert.ok(largest <= 16 * 1024, 'largest encoding buffer was ' + largest);
+  assert.equal(buffers.size, 1);
+  assert.equal(measured + input.sessions.length - 1, Buffer.byteLength(JSON.stringify(output)));
 });
 
 test('oversized message counts and UTF-8 archives reject rather than truncate', () => {

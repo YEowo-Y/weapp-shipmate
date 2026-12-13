@@ -23,7 +23,7 @@ function node(doc, tag = 'div') {
     focus() { doc.activeElement = this; }, select() {}, showModal() { this.open = true; }, close() { this.open = false; Promise.resolve().then(() => this.fire('close')); },
   };
 }
-function harness({ loaded = null, loadError = false, saveError = false, layout, projectScoped, onOpenDataSettings, onSessionChange } = {}) {
+function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange, onSave } = {}) {
   const doc = { createElement(tag) { return node(doc, tag); } };
   doc.createTextNode = text => Object.assign(node(doc, '#text'), { textContent: text });
   doc.createElementNS = (_namespace, tag) => node(doc, tag);
@@ -31,8 +31,13 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   const win = node(doc); win.location = { reload() { win.reloaded = true; } }; doc.defaultView = win;
   const host = node(doc), input = node(doc), scroll = node(doc), writes = [], lifecycle = [], hooks = [], dataDialogs = [], dataPanels = [];
   const restoredViews = [];
-  const store = { async load() { if (loadError) throw new Error('offline'); return { revision: 3, snapshot: loaded }; },
-    async save(snapshot, revision) { if (typeof saveError === 'function' ? saveError() : saveError) throw Object.assign(new Error('Conflict'), { code: 'conflict' }); writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: revision + 1 }; }, close() {} };
+  let revision = 3;
+  const store = { async load() { if (loadError) throw new Error('offline'); return { revision, snapshot: writes.at(-1) ?? loaded }; },
+    async save(snapshot, expected, options) {
+      onSave?.(options);
+      if (expected !== revision || (typeof saveError === 'function' ? saveError() : saveError)) throw Object.assign(new Error('Conflict'), { code: 'conflict' });
+      writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: ++revision };
+    }, close() {} };
   const context = vm.createContext({ createSessionStore: () => store, createSessionPersistence, literalSessionQuery, sessionMatch,
     normalizeSessionSnapshot: value => JSON.parse(JSON.stringify(value)), createIcon, createActionButton, bindActionMenu,
     openSessionDataDialog(options) { dataDialogs.push(options); return { node: node(doc, 'dialog') }; },
@@ -59,10 +64,10 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
     },
   });
   vm.runInContext(source.replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*\};\r?\n/gm, '').replace(/export /g, ''), context);
-  const args = { host, input, layout, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
+  const args = { host, input, layout, storageStatus, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
     onSessionChange(session) { lifecycle.push(session.id); onSessionChange?.(session, scroll); } };
   const mounting = context.mountSessionWorkspace(args);
-  return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
+  return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
 }
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const find = (root, action) => [root, ...root.children.flatMap(child => flatten(child))].find(item => item.dataset.action === action);
@@ -152,7 +157,7 @@ test('a failed data dialog initialization keeps later close callbacks safe and s
 });
 
 test('failed UI apply after commit offers reload instead of retry or stale backup', () => {
-  const context = vm.createContext({ temporaryMode: false, saved: {}, root: { dataset: {} },
+  const context = vm.createContext({ disposed: false, temporaryMode: false, saved: {}, root: { dataset: {} },
     notice: { contains: () => false }, doc: {}, temporary: {}, retry: {}, reload: {}, backup: {}, noticeText: {}, storageLabel: 'Saved' });
   const fn = source.match(/^ {2}function saveStatus\(state\) \{[^]*?^ {2}\}/m)[0];
   vm.runInContext(fn, context);
@@ -186,6 +191,38 @@ test('restores existing sessions without replacing schema fields and flushes on 
   app.win.fire('pagehide', { persisted: true }); await tick();
   assert.ok(app.lifecycle.includes('stop')); assert.ok(!app.lifecycle.includes('destroy'));
   workspace.destroy();
+});
+
+test('an external save status stays accurate through read errors, temporary use and save conflicts', async () => {
+  const status = node(null, 'span');
+  const offline = harness({ layout: 'sidebar', loadError: true, storageStatus: status });
+  assert.equal(status.textContent, '正在读取历史…');
+  await tick();
+  assert.equal(status.textContent, '历史暂不可用');
+  assert.equal(status.role, 'status');
+  assert.equal(find(offline.host, 'save-status'), undefined);
+  find(offline.host, 'temporary').click();
+  const temporary = await offline.mounting;
+  assert.equal(status.textContent, '临时会话 · 未保存');
+  temporary.destroy();
+
+  const app = harness({ layout: 'sidebar', storageStatus: status });
+  const workspace = await app.mounting;
+  await workspace.flush();
+  assert.equal(status.textContent, '已保存在此浏览器');
+  app.setSaveError(true);
+  app.args.input.fire('input');
+  assert.equal(status.textContent, '正在保存…');
+  await workspace.flush();
+  assert.equal(status.textContent, '尚未保存');
+  workspace.destroy();
+
+  const closing = harness({ layout: 'sidebar', storageStatus: status });
+  const ready = await closing.mounting;
+  ready.destroy();
+  status.textContent = '会话不可用';
+  await tick();
+  assert.equal(status.textContent, '会话不可用');
 });
 
 test('read failure offers temporary mode without writing over existing history', async () => {
@@ -662,6 +699,14 @@ test('archive saved before UI apply failure directs reload without claiming no c
   assert.equal(app.writes.at(-1).sessions.find(item => item.id === 'session-1').archived, true);
   const notices = flatten(dialog).map(item => item.textContent || '').join(' ');
   assert.match(notices, /已保存.*重新载入/); assert.doesNotMatch(notices, /原会话未归档|操作未完成/);
+  dialog.close(); await tick();
+  const savedCount = app.writes.length;
+  app.args.input.value = '新输入的草稿'; app.args.input.fire('input');
+  assert.equal(await workspace.flush(), false);
+  assert.equal(app.writes.length, savedCount);
+  const label = find(app.host, 'save-status').textContent;
+  assert.doesNotMatch(label, /已保存/);
+  assert.match(label, /复制.*重新载入/);
   workspace.destroy();
 });
 
@@ -693,6 +738,25 @@ test('archive transaction failure after a successful pre-save does not mutate th
   assert.ok(find(dialog, 'archive-session')); workspace.destroy();
 });
 
+test('only navigation checks and viewport saves opt into conditional writes', async () => {
+  const modes = [];
+  const app = harness({ projectScoped: true, onSave: options => modes.push(options?.ifChanged === true) });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  await workspace.selectProject('a'); await workspace.flush();
+  modes.length = 0;
+  await workspace.selectProject('b');
+  await workspace.selectProject('b');
+  workspace.conversation.restoreViewState({ scrollTop: 210, followLatest: false });
+  app.args.scroll.fire('scroll'); await tick();
+  app.args.scroll.fire('scroll'); await tick();
+  app.args.input.fire('input'); await tick();
+  await workspace.flush();
+  await workspace.associateCurrentSession('a');
+  assert.deepEqual(modes, [true, false, true, false, true, false, false, false, false]);
+  workspace.destroy();
+});
+
 test('project switching preserves A/B drafts, remembers sessions after reload and does not remount', async () => {
   const app = harness({ projectScoped: true }); const workspace = await app.mounting;
   workspace.setKnownProjects(['a', 'b']);
@@ -713,6 +777,44 @@ test('project switching preserves A/B drafts, remembers sessions after reload an
   restored.setKnownProjects(['a', 'b']); await restored.selectProject('b');
   assert.equal(reload.args.input.value, 'Draft B');
   workspace.destroy(); restored.destroy();
+});
+
+test('same-project reselection persists unsignaled draft and view changes before saving', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.args.input.value = 'Unsignaled draft';
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.writes.at(-1).sessions[0].draft, 'Unsignaled draft');
+  const getDraft = workspace.conversation.getDraftState;
+  workspace.conversation.getDraftState = () => ({ ...getDraft(), draftView: { selectionStart: 2, selectionEnd: 5, scrollTop: 8 } });
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.deepEqual(app.writes.at(-1).sessions[0].draftView, { selectionStart: 2, selectionEnd: 5, scrollTop: 8 });
+  const pending = workspace.selectProject('a');
+  workspace.conversation.restoreViewState({ scrollTop: 99, followLatest: false });
+  assert.equal(await pending, true);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 99);
+  workspace.destroy();
+});
+
+test('same-project reselection waits for a queued save and reports its conflict', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.setSaveError(true);
+  app.args.input.value = 'Keep this'; app.args.input.fire('input');
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.equal(app.args.input.value, 'Keep this');
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  workspace.destroy();
+});
+
+test('same-project reselection detects a remote save even with a clean local editor', async () => {
+  const app = harness({ projectScoped: true }); const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
+  app.advanceRevision();
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  assert.equal(await workspace.selectProject('a'), false);
+  workspace.destroy();
 });
 
 test('failed project association preserves original metadata and draft', async () => {

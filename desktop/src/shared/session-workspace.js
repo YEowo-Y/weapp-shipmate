@@ -40,6 +40,7 @@ let workspaceSequence = 0;
  *   initialMessages?: Session['messages'];
  *   workspace?: string;
  *   storageLabel?: string;
+ *   storageStatus?: HTMLElement;
  *   layout?: string;
  *   projectScoped?: boolean;
  *   onEvent?: (event: ConversationEvent) => void;
@@ -52,7 +53,7 @@ let workspaceSequence = 0;
  * }} options
  */
 export async function mountSessionWorkspace({ host, input, sendButton, scroll, list, status, jumpButton,
-  initialMessages = [], workspace = 'my-miniprogram', storageLabel = '已保存在此浏览器', layout = 'toolbar', projectScoped = false,
+  initialMessages = [], workspace = 'my-miniprogram', storageLabel = '已保存在此浏览器', storageStatus, layout = 'toolbar', projectScoped = false,
   onEvent, onSessionChange, onSessionOpen, onOpenDataSettings, projectNavigation, navigationHeader, conversationOptions = {} }) {
   const doc = host.ownerDocument;
   const defaultView = doc.defaultView;
@@ -102,7 +103,8 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   const recent = sidebar ? element('div', 'session-workspace__recent') : null;
   /** @type {Map<string, RecentRow>} */
   const recentRows = new Map();
-  const saved = element('span', 'session-workspace__status', '正在读取历史…');
+  const saved = storageStatus ?? element('span', 'session-workspace__status');
+  saved.textContent = '正在读取历史…';
   saved.dataset.action = 'save-status'; saved.setAttribute('role', 'status');
   const notice = element('div', 'session-workspace__notice'); notice.hidden = true;
   const noticeText = element('p'); noticeText.setAttribute('role', 'status');
@@ -118,10 +120,11 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       recent.removeAttribute('aria-labelledby'); recent.setAttribute('aria-label', '当前项目的会话');
       if (navigationHeader) {
         navigationHeader.append(title);
-        root.append(navigationHeader, notice, create, projectNavigation, recent, saved);
-      } else root.append(notice, create, title, projectNavigation, recent, saved);
-    } else root.append(notice, create, title, heading, recent, saved);
-  } else root.append(title, create, rename, saved, notice);
+        root.append(navigationHeader, notice, create, projectNavigation, recent);
+      } else root.append(notice, create, title, projectNavigation, recent);
+    } else root.append(notice, create, title, heading, recent);
+  } else root.append(title, create, rename, notice);
+  if (!storageStatus) root.insertBefore(saved, sidebar ? null : notice);
   host.append(root);
   input.disabled = sendButton.disabled = create.disabled = rename.disabled = title.disabled = true;
   let store = createSessionStore({ workspace }), temporaryMode = false;
@@ -203,7 +206,8 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     remember(snapshot); projectCurrentSessions = snapshot.projectCurrentSessions || [];
     return snapshot;
   }
-  function schedule() { if (!disposed && !restoring) persistence?.schedule(); }
+  function queueSave(ifChanged = false) { if (!disposed && !restoring) persistence?.schedule({ ifChanged }); }
+  function schedule() { queueSave(); }
   function renderTitle() {
     if (!recent) {
       title.lastElementChild ? title.lastElementChild.textContent = current().title : title.textContent = current().title;
@@ -262,8 +266,10 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   }
   /** @param {Pick<import('./session-persistence.js').SaveStatus, 'state' | 'code'>} state */
   function saveStatus(state) {
+    if (disposed) return;
     const applyFailed = state.code === 'apply-failed';
-    saved.textContent = temporaryMode ? '临时会话 · 未保存' : applyFailed ? '已保存 · 请重新载入' : state.state === 'error' ? '尚未保存' : state.state === 'saving' ? '正在保存…' : storageLabel;
+    const label = temporaryMode ? '临时会话 · 未保存' : applyFailed ? '请先复制新内容，再重新载入' : state.state === 'error' ? '尚未保存' : state.state === 'saving' ? '正在保存…' : storageLabel;
+    if (saved.textContent !== label) saved.textContent = label;
     root.dataset.saveState = state.state;
     const error = state.state === 'error' || temporaryMode;
     const returnFocus = !error && notice.contains(doc.activeElement);
@@ -272,7 +278,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     retry.hidden = !error || conflict || temporaryMode;
     reload.hidden = !conflict; backup.hidden = !error || applyFailed;
     noticeText.textContent = temporaryMode ? '临时内容不会自动保存，也不会覆盖原历史；离开前请下载备份。'
-      : applyFailed ? '会话已保存到本地，但界面未能更新。请重新载入以显示已保存的记录；不要重复导入。'
+      : applyFailed ? '本次操作已保存，但界面未能更新。后续修改不会保存。请先复制新内容，再重新载入，避免重复操作。'
       : conflict ? '其他窗口已更新历史。当前内容未保存，请先下载备份，再确认重新载入。'
         : '保存失败，当前内容仍在本页。请重试或下载备份；不会覆盖已保存的其他版本。';
     if (returnFocus) input.focus({ preventScroll: true });
@@ -689,9 +695,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     setMutationBusy(true);
     try {
       const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
-      if (projectId === activeProjectId && !needsReconcile) return await flush();
+      if (projectId === activeProjectId && !needsReconcile) return await flush(!associate);
       conversation.stop();
-      if (!await flush() || disposed) return false;
+      if (!await flush(!associate && !needsReconcile) || disposed) return false;
       const snapshot = normalizeSessionSnapshot(capture());
       if (needsReconcile) {
         for (const session of snapshot.sessions) {
@@ -736,9 +742,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     confirm.addEventListener('click', () => { persistence?.dispose(); disposed = true; win.removeEventListener('beforeunload', guard); win.location.reload(); });
     surface.body.append(feedback); surface.actions.replaceChildren(exportButton, surface.cancel, confirm);
   }
-  async function flush() {
+  async function flush(ifChanged = false) {
     if (disposed || !persistence) return false;
-    schedule(); const state = await persistence.flush(); return state.state === 'saved' && !state.dirty;
+    queueSave(ifChanged); const state = await persistence.flush(); return state.state === 'saved' && !state.dirty;
   }
   /** @param {BeforeUnloadEvent} event */
   function guard(event) {
@@ -749,13 +755,15 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     conversation.stop(); capture(); schedule(); conversation.destroy();
     for (const unbind of bindings) unbind();
     for (const entry of recentRows.values()) entry.dispose();
-    disposed = true; dataSettings?.destroy(); activeDialog?.close(); root.remove();
+    disposed = true; dataSettings?.destroy(); activeDialog?.close(); recent?.remove(); root.remove();
     void Promise.resolve(persistence?.flush()).finally(() => { persistence?.dispose(); store.close(); });
   }
   bind(title, 'click', () => openHistory()); bind(create, 'click', createSession); bind(rename, 'click', () => renameSession());
   bind(retry, 'click', () => { void persistence?.retry(); }); bind(backup, 'click', () => download()); bind(reload, 'click', confirmReload);
   for (const type of /** @type {const} */ (['input', 'select', 'scroll'])) bind(input, type, schedule);
-  bind(scroll, 'scroll', schedule, { passive: true }); bind(list, 'toggle', schedule, true); bind(list, 'input', schedule);
+  // Restoring a viewport can emit a scroll after commit. A real move needs no comparison.
+  bind(scroll, 'scroll', () => queueSave(scroll.scrollTop === current().viewState?.scrollTop), { passive: true });
+  bind(list, 'toggle', schedule, true); bind(list, 'input', schedule);
   bind(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') void flush(); });
   bind(win, 'beforeunload', guard);
   bind(win, 'pageshow', event => {

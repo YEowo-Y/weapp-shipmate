@@ -140,14 +140,16 @@ function sessionSchema(exporting) {
     if (output.tool.kind === 'project' && (output.tool.name !== 'project_read' || !output.tool.toolCallId || (output.result && (!validateAgentResult(output.result).ok || output.result.kind !== output.tool.parameters?.kind || output.tool.state !== 'success')) || (output.tool.state === 'success' && !output.result))) invalid();
     return output;
   };
-  /** @param {unknown} value */
-  const message = value => fields(value, {
+  /** @satisfies {Record<string, (value: unknown) => unknown>} */
+  const messageSchema = {
     provenance, id, role: choice('user', 'assistant'), text, status: choice(...runStates), sourceUserId: id, branchNote: text,
     record: value => fields(value, { kind: choice('note', 'report'), label: value => text(value, 4096) }, ['kind', 'label']),
     references: strings, live: nullable(live), guide: nullable(guide), tool: nullable(tool), parts: value => list(value, part, 4000),
     structuredResult: nullable(resultData), fact: nullable(value => fields(value, { label: text, text, source })),
     advice: nullable(value => fields(value, { text })), review: nullable(review), trace: nullable(trace), error: nullable(errorData),
-  }, ['id', 'role', 'text']);
+  };
+  /** @param {unknown} value */
+  const message = value => fields(value, messageSchema, ['id', 'role', 'text']);
   /** @param {unknown} value */
   const disclosure = value => fields(value, { component: id, open: boolean }, ['component', 'open']);
   /** @param {unknown} value */
@@ -167,6 +169,35 @@ function sessionSchema(exporting) {
     edit: nullable(value => fields(value, { messageId: id, originalDraft: text, originalContext: context }, ['messageId', 'originalDraft'])),
   }, ['id', 'title', 'draft', 'messages']) });
   return session;
+}
+
+// Only used on normalized data. Count one separator per entry, including the last.
+/** @param {unknown} value @param {number} remaining @param {number} [depth] @returns {number} */
+function jsonByteUpperBound(value, remaining, depth = 0) {
+  if (typeof value === 'string') {
+    // Tabs, newlines, quotes and backslashes need only two bytes after escaping.
+    // Other controls and surrogate units may need a six-byte JSON escape.
+    const bytesPerUnit = /[^\t\n\r\u0020-\ud7ff\ue000-\uffff]/.test(value) ? 6 : 3;
+    return 2 + bytesPerUnit * value.length;
+  }
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value).length;
+  // Deep or custom values fall back to the exact, bounded encoder.
+  if (depth >= 12 || typeof value !== 'object' || 'toJSON' in value) return Infinity;
+  let bytes = 2;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      bytes += 1 + jsonByteUpperBound(value[i], remaining - bytes, depth + 1);
+      if (bytes > remaining) return Infinity;
+    }
+  } else {
+    if (!record(value)) return Infinity;
+    for (const key of Object.keys(value)) {
+      // Quotes around the key, colon, comma and the value.
+      bytes += 4 + 6 * key.length + jsonByteUpperBound(value[key], remaining - bytes, depth + 1);
+      if (bytes > remaining) return Infinity;
+    }
+  }
+  return bytes;
 }
 
 /**
@@ -195,8 +226,17 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     for (const msg of item.messages) {
       if (messageIds.has(msg.id)) invalid(); messageIds.add(msg.id);
       if (msg.sourceUserId && !users.has(msg.sourceUserId)) invalid();
-      const projectTools = (msg.parts || []).flatMap(part => part.type === 'tool' && part.tool.kind === 'project' ? [part.tool] : []);
-      if (projectTools.length > 2 || new Set(projectTools.map(tool => tool.toolCallId)).size !== projectTools.length) invalid();
+      if (msg.parts) {
+        let projectCalls;
+        for (const part of msg.parts) {
+          // Array.map skips empty slots. They cannot round-trip through a JSON backup.
+          if (!part) invalid();
+          if (part.type !== 'tool' || part.tool.kind !== 'project') continue;
+          projectCalls ??= new Set();
+          if (projectCalls.size >= 2 || projectCalls.has(part.tool.toolCallId)) invalid();
+          projectCalls.add(part.tool.toolCallId);
+        }
+      }
       if (!restore) continue;
       const interrupted = active(msg.status) || active(msg.trace?.state) || msg.tool?.state === 'running' || msg.parts?.some(part => part.type === 'tool' && part.tool.state === 'running');
       if (interrupted) {
@@ -217,7 +257,29 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     if (scopes.has(reference.projectId) || !target || (target.projectId ?? null) !== reference.projectId) invalid();
     scopes.add(reference.projectId);
   }
-  if (new TextEncoder().encode(JSON.stringify(output)).byteLength > maxBytes) throw failure('limit', '会话存档超过 20 MiB，请先备份。');
+  if (maxBytes !== Infinity) {
+    // Avoid materializing message histories when even their worst-case encoding fits.
+    if (messageIds.size && jsonByteUpperBound(output, maxBytes) <= maxBytes) return output;
+    // Splitting a custom array would bypass its JSON conversion.
+    const split = output.sessions.length > 1 && !('toJSON' in output.sessions);
+    const encoder = new TextEncoder();
+    const parts = split ? [{ ...output, sessions: [] }, ...output.sessions] : [output];
+    let bytes = split ? output.sessions.length - 1 : 0;
+    let buffer;
+    for (const part of parts) {
+      const json = JSON.stringify(part);
+      // A single UTF-16 code unit contributes at most three UTF-8 bytes.
+      if (part === output && json.length * 3 <= maxBytes) break;
+      buffer ??= new Uint8Array(16 * 1024);
+      for (let offset = 0; offset < json.length;) {
+        const { read, written } = encoder.encodeInto(json.slice(offset), buffer);
+        bytes += written;
+        if (bytes > maxBytes) throw failure('limit', '会话存档超过 20 MiB，请先备份。');
+        // read counts UTF-16 units, so the next slice never splits a surrogate pair.
+        offset += read;
+      }
+    }
+  }
   return output;
 }
 
@@ -229,6 +291,24 @@ function storageError(error) {
   const details = /** @type {{ code?: unknown; name?: unknown } | null | undefined} */ (error);
   if (typeof details?.code === 'string' && ['invalid', 'version', 'limit', 'quota', 'conflict', 'unavailable', 'version-change'].includes(details.code)) return error;
   return failure(details?.name === 'QuotaExceededError' ? 'quota' : details?.name === 'VersionError' ? 'version' : 'unavailable');
+}
+
+// Compare the raw record, including unknown keys that a normal save would remove.
+// Avoid allocating serialized copies of both histories inside the transaction.
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
+function sameStoredValue(a, b, depth = 0) {
+  if (Object.is(a, b)) return true;
+  // Allow the full nested guide signal in a message tool result.
+  if (depth > 16) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+  } else if (!record(a) || !record(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key) || !sameStoredValue(Reflect.get(a, key), Reflect.get(b, key), depth + 1)) return false;
+  }
+  return true;
 }
 
 /** @param {{ indexedDB?: IDBFactory | null; databaseName?: string; workspace?: string }} [options] */
@@ -293,14 +373,16 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
    * @overload
    * @param {SessionSnapshot} snapshot
    * @param {number} expectedRevision
+   * @param {boolean} ifChanged
    * @returns {Promise<{ revision: number }>}
    */
   /**
    * @param {SessionSnapshot | null} snapshot
    * @param {number} [expectedRevision]
+   * @param {boolean} [ifChanged]
    * @returns {Promise<SessionLoadResult | { revision: number }>}
    */
-  async function transact(snapshot, expectedRevision) {
+  async function transact(snapshot, expectedRevision, ifChanged = false) {
     const db = await open();
     if (closed) throw closedError;
     return new Promise((resolve, reject) => {
@@ -342,8 +424,12 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
             else {
               if (revision !== expectedRevision) throw failure('conflict', '其他页面已保存更新，当前内容未覆盖历史记录。');
               if (!Number.isSafeInteger(revision + 1)) throw failure('limit');
-              store.put({ revision: revision + 1, snapshot }, workspace);
-              result = { revision: revision + 1 };
+              if (ifChanged && sameStoredValue({ revision, snapshot }, current)) {
+                result = { revision };
+              } else {
+                store.put({ revision: revision + 1, snapshot }, workspace);
+                result = { revision: revision + 1 };
+              }
             }
           } catch (error) { problem = storageError(error); tx.abort(); }
         };
@@ -353,8 +439,11 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
   }
   return {
     load: () => transact(null),
-    /** @param {unknown} snapshot @param {number} expectedRevision */
-    async save(snapshot, expectedRevision) { integer(expectedRevision); const normalized = normalizeSessionSnapshot(snapshot); return transact(normalized, expectedRevision); },
+    /** @param {unknown} snapshot @param {number} expectedRevision @param {{ ifChanged?: boolean }} [options] */
+    async save(snapshot, expectedRevision, { ifChanged = false } = {}) {
+      integer(expectedRevision);
+      return transact(normalizeSessionSnapshot(snapshot), expectedRevision, ifChanged);
+    },
     close,
   };
 }

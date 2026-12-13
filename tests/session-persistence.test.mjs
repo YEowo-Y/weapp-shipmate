@@ -7,6 +7,28 @@ import { createSessionPersistence } from '../desktop/design-previews/session-per
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const tick = async () => { for (let n = 0; n < 6; n++) await Promise.resolve(); };
 
+test('a conditional save cannot weaken a pending edit, retry or explicit snapshot commit', async () => {
+  const calls = [];
+  const queue = createSessionPersistence({ revision: 3, getSnapshot: () => ({}), store: {
+    async save(value, revision, options) {
+      const conditional = options?.ifChanged === true;
+      calls.push([revision, conditional]);
+      if (calls.length === 4) throw Object.assign(new Error('quota'), { code: 'quota' });
+      return { revision: conditional ? revision : revision + 1 };
+    },
+  } });
+  const scroll = () => queue.schedule({ ifChanged: true });
+  scroll();
+  assert.deepEqual(await queue.flush(), { state: 'saved', revision: 3, dirty: false });
+  queue.schedule(); scroll(); await queue.flush();
+  scroll(); queue.schedule(); await queue.flush();
+  scroll();
+  assert.equal((await queue.flush()).state, 'error');
+  await queue.retry();
+  await queue.commitSnapshot({}, () => {});
+  assert.deepEqual(calls, [[3, true], [3, false], [4, false], [5, true], [5, false], [6, false]]);
+});
+
 test('microtask batching persists the latest snapshot and serializes changes made during a transaction', async () => {
   const writes = [], states = []; let snapshot = { text: 'a' };
   const queue = createSessionPersistence({ revision: 4, getSnapshot: () => snapshot, onStatus: state => states.push(state), store: {
@@ -153,6 +175,21 @@ test('lifecycle schedules during commit run after apply and preserve the new sna
   task.resolve({ revision: 1 }); await pending; await queue.flush();
   assert.deepEqual(writes, [{ value: 'imported', revision: 0 }, { value: 'imported', revision: 1 }]);
   assert.equal(queue.getState().dirty, false);
+});
+
+test('a scroll after a failed snapshot commit cannot turn retry into a conditional save', async () => {
+  const calls = [];
+  const queue = createSessionPersistence({ getSnapshot: () => 'original', store: {
+    async save(value, revision, options) {
+      calls.push([value, revision, options?.ifChanged === true]);
+      if (calls.length === 1) throw Object.assign(new Error('quota'), { code: 'quota' });
+      return { revision: 1 };
+    },
+  } });
+  await assert.rejects(queue.commitSnapshot('failed', () => {}), { code: 'quota' });
+  queue.schedule({ ifChanged: true });
+  assert.equal((await queue.retry()).state, 'saved');
+  assert.deepEqual(calls, [['failed', 0, false], ['original', 0, false]]);
 });
 
 test('quota snapshot failure allows a new validated attempt without importing failed data', async () => {

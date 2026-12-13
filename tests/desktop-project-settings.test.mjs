@@ -73,7 +73,7 @@ test('folder switching preserves selection and list placement when saving the se
   assert.equal(h.app.getActiveId(), 'a'); assert.equal(current.getAttribute('aria-current'), 'true');
   assert.equal(current.parentElement.contains(h.document.querySelector('.session-workspace__recent')), true);
   assert.deepEqual(h.calls.filter(([command]) => command === 'project_select').map(([, args]) => args.projectId), ['b', 'a']);
-  assert.match(h.node('desktop-project-status').textContent, /会话尚未保存/);
+  assert.match(h.node('desktop-project-status').textContent, /无法确认会话保存状态.*重试/);
   h.app.destroy();
 });
 

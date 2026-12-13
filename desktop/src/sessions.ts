@@ -12,13 +12,16 @@ import type { Artifact } from './projects';
 export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact: Artifact) => void; onToolResults?: () => Promise<void>; onOpenSettings?: (anchor?: HTMLElement | null) => void; onOpenDataSettings?: (anchor?: HTMLElement | null) => void } = {}) {
   const node = <T extends HTMLElement>(selector: string) => document.querySelector(selector) as T;
   const status = node('#desktopConversationStatus');
+  const storageStatus = node('#desktopSaveStatus');
+  const host = node('#sessionHost'), projectNavigation = node('#desktop-project-navigation');
+  let destroyWorkspace: (() => void) | undefined;
   const contextNode = document.createElement('div');
   const { root, input, sendButton } = mountComposer(node('#desktopComposer'), {
     inputId: 'desktopInput', sendId: 'desktopSend', label: '发送消息',
     contextNode,
     placeholder: '与上线船友协作…', hint: 'Enter 发送 · Shift + Enter 换行',
   });
-  const context = mountChatContext(contextNode, root.querySelector('.agent-composer__add') as HTMLButtonElement, () => sendButton.dataset.mode === 'stop');
+  const context = mountChatContext(contextNode, root.querySelector('.agent-composer__add') as HTMLButtonElement, () => sendButton.dataset.mode === 'stop', input);
   const agentTools = mountAgentTools(root, () => sendButton.dataset.mode === 'stop');
   let activeProjectId: string | null = null, selectionRevision = 0, disposed = false, resultsPending = false;
   let models: ReturnType<typeof mountModelConnections> | undefined;
@@ -29,18 +32,20 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
   }
   try {
     const workspace = await mountSessionWorkspace({
-      host: node('#sessionHost'), input, sendButton, scroll: node('#desktopScroll'),
+      host, input, sendButton, scroll: node('#desktopScroll'),
       list: node('#desktopMessages'), status, jumpButton: node('#desktopJump'),
       onOpenDataSettings: options.onOpenDataSettings ? (anchor: HTMLElement) => { if (!disposed) options.onOpenDataSettings?.(anchor); } : undefined,
-      layout: 'sidebar', projectScoped: true, workspace: 'desktop-local', storageLabel: '已保存在此设备',
-      projectNavigation: node('#desktop-project-navigation'), navigationHeader: node('#desktop-sidebar-heading'),
+      layout: 'sidebar', projectScoped: true, workspace: 'desktop-local', storageStatus, storageLabel: '已保存在此设备',
+      projectNavigation, navigationHeader: node('#desktop-sidebar-heading'),
       conversationOptions: {
         requireModel: true, allowRecords: true, getSendShortcut: readSendKey,
         async transport(args) {
           const revision = selectionRevision;
           const request = await context.prepare(args);
           if (disposed || revision !== selectionRevision || args.signal?.aborted) throw Object.assign(new Error('发送已停止或会话已切换。'), { name: 'AbortError' });
-          return streamChat(agentTools.prepare(request), { fetcher: desktopModelFetch });
+          return streamChat(agentTools.prepare(request), {
+            fetcher: (url, init) => desktopModelFetch(url, init, init?.method === 'POST' ? args.onCancelResult : undefined),
+          });
         },
         onModelRequired: () => openSettings(input),
         async onOpenArtifact(artifactId: string, expected: { runId: string; kind: Artifact['kind']; projectRevision: number; contextRevision: number }) {
@@ -78,6 +83,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
         if (event.type === 'agent-tool' && event.toolEvent?.type === 'tool-output-available') resultsPending = true;
       },
     });
+    destroyWorkspace = workspace.destroy;
     const picker = root.querySelector('.agent-composer__model') as HTMLButtonElement;
     models = mountModelConnections({ picker,
       onManage: () => openSettings(picker),
@@ -120,11 +126,18 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
       },
     };
   } catch {
+    disposed = true;
+    if (destroyWorkspace) {
+      // Project tools remain usable when the conversation UI cannot start.
+      host.before(projectNavigation);
+      destroyWorkspace();
+    }
     agentTools.destroy();
     context.destroy();
     models?.destroy();
+    storageStatus.textContent = '会话不可用';
     status.textContent = '本地会话初始化失败，请重新打开页面。项目检查与报告复制仍可使用。';
-    sendButton.disabled = true;
+    input.disabled = sendButton.disabled = true;
     return null;
   }
 }

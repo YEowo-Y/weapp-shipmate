@@ -5,7 +5,7 @@
 /**
  * @template Snapshot
  * @param {{
- *   store: { save: (snapshot: Snapshot, revision: number) => Promise<{ revision: number }> };
+ *   store: { save: (snapshot: Snapshot, revision: number, options?: { ifChanged: boolean }) => Promise<{ revision: number }> };
  *   revision?: number;
  *   getSnapshot: () => Snapshot;
  *   onStatus?: (state: SaveStatus) => void;
@@ -14,6 +14,7 @@
 export function createSessionPersistence({ store, revision = 0, getSnapshot, onStatus = () => {} }) {
   let generation = 0;
   let committed = 0;
+  let conditional = false;
   /** @type {SaveStatus['state']} */
   let state = 'saved';
   /** @type {string | undefined} */
@@ -35,11 +36,13 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
   async function drain() {
     while (!disposed && generation !== committed && state !== 'error') {
       const writing = generation;
+      const ifChanged = conditional;
+      conditional = false;
       let phase = 'snapshot-failed';
       try {
         const snapshot = getSnapshot();
         phase = 'save-failed';
-        const result = await store.save(snapshot, revision);
+        const result = await store.save(snapshot, revision, { ifChanged });
         revision = result.revision;
         if (disposed) break;
         committed = writing;
@@ -66,8 +69,10 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
     return active;
   }
 
-  function schedule() {
+  function schedule({ ifChanged = false } = {}) {
     if (disposed) return;
+    // Never coalesce a required write into a conditional one.
+    conditional = ifChanged && state === 'saved' && !hasUnsavedChanges();
     generation++;
     if (state !== 'error') state = 'saving';
     publish();

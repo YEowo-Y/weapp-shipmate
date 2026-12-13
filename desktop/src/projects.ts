@@ -257,7 +257,7 @@ export function mountProjects(options: Options) {
     const old = snapshot.activeProjectId;
     await invoke('project_select', { projectId: id });
     try {
-      if (!await (associate ? options.associateSession(id) : options.beforeSelect(id))) throw new Error('会话尚未保存，项目未切换。请重试。');
+      if (!await (associate ? options.associateSession(id) : options.beforeSelect(id))) throw new Error('无法确认会话保存状态，项目未切换。请重试。');
     } catch (error) {
       try { await invoke('project_select', { projectId: old }); }
       catch { ready = false; throw new Error('项目切换未完成，且回退失败。请点击重新加载以同步状态。'); }
@@ -276,7 +276,7 @@ export function mountProjects(options: Options) {
     const changed = !ready || next.activeProjectId !== snapshot.activeProjectId || nextActive?.revision !== active()?.revision || nextActive?.directoryAvailable !== active()?.directoryAvailable;
     // Removing an inactive project can orphan saved sessions even when the current
     // project stays null. Reconcile against the trusted registry through the same CAS path.
-    if ((changed || registryChanged) && !await options.beforeSelect(next.activeProjectId)) { ready = false; throw new Error('会话尚未保存或项目归属未能同步。请先处理会话保存提示，再重新加载项目。'); }
+    if ((changed || registryChanged) && !await options.beforeSelect(next.activeProjectId)) { ready = false; throw new Error('无法确认会话状态或同步项目归属。如有保存提示，请先处理，再重新加载项目。'); }
     // Run/history refreshes must not replace an open draft or reset a new-project editor.
     const preserveEditor = (dialog.open || settingsOpen) && (dirty() || (!editing && next.activeProjectId === snapshot.activeProjectId));
     snapshot = next; ready = true; render(preserveEditor);
