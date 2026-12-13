@@ -255,6 +255,71 @@ test('a small single-session save needs no UTF-8 scratch allocation when its upp
   assert.throws(() => normalizeSessionSnapshot(value, { maxBytes: exact - 1 }), code('limit'));
 });
 
+test('message history well below the storage limit needs no serialized copy or UTF-8 buffer', t => {
+  const value = snapshot();
+  value.sessions = Array.from({ length: 200 }, (_, i) => ({
+    id: 's' + i, title: '主题', draft: '', references: [], pendingScenario: 'normal',
+    messages: Array.from({ length: 20 }, (_, j) => ({
+      id: 'm-' + i + '-' + j, role: j % 2 ? 'user' : 'assistant', text: '测'.repeat(512),
+    })),
+  }));
+  value.currentSessionId = 's0';
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const encode = t.mock.method(globalThis.TextEncoder.prototype, 'encode');
+  const stringify = t.mock.method(JSON, 'stringify');
+  const actual = normalizeSessionSnapshot(value);
+  assert.equal(into.mock.callCount(), 0);
+  assert.equal(encode.mock.callCount(), 0);
+  assert.equal(stringify.mock.calls.some(({ arguments: [part] }) => part !== null && typeof part === 'object'), false);
+  assert.deepEqual(actual, value);
+});
+
+test('near the limit the exact JSON bytes decide even for escaped and nested message history', () => {
+  const value = snapshot();
+  value.sessions.push({ id: 'second', title: '\ud800', draft: '🚢', messages: [] });
+  const escapeHeavy = '\0'.repeat(24000) + '\u001f\ud800"\\中🚢\n';
+  value.sessions[0].messages.push({
+    id: 'reply', role: 'assistant', text: escapeHeavy, status: 'streaming',
+    parts: [{ type: 'text', text: escapeHeavy }], trace: { state: 'working', elapsedMs: 1e-7 },
+    review: { state: 'pending', files: ['app.json', escapeHeavy.slice(0, 100)] },
+  });
+  for (const restore of [false, true]) {
+    const expected = normalizeSessionSnapshot(value, { restore, maxBytes: Infinity });
+    const size = Buffer.byteLength(JSON.stringify(expected));
+    assert.deepEqual(normalizeSessionSnapshot(value, { restore, maxBytes: size }), expected);
+    assert.throws(() => normalizeSessionSnapshot(value, { restore, maxBytes: size - 1 }), code('limit'));
+  }
+});
+
+test('capacity checks account for inherited JSON conversion and empty array slots', () => {
+  class ExpandedReferences extends Array {
+    toJSON() { return ['文'.repeat(2000)]; }
+  }
+  for (const references of [new ExpandedReferences('one'), new Array(500)]) {
+    const input = snapshot();
+    input.sessions[0].references = references;
+    const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+    const bytes = Buffer.byteLength(JSON.stringify(normalized));
+    assert.ok(bytes > 1024);
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: 1024 }), code('limit'));
+    assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+  }
+});
+
+test('multiple sessions with custom JSON conversion are measured as one archive', () => {
+  class SessionList extends Array {
+    toJSON() { return this.map(item => ({ ...item, draft: '文'.repeat(1000) })); }
+  }
+  const input = snapshot();
+  input.sessions = new SessionList(input.sessions[0], { id: 'second', title: '第二条', draft: '', messages: [] });
+  const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+  const bytes = Buffer.byteLength(JSON.stringify(normalized));
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: 1024 }), code('limit'));
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+});
+
 test('storage checks avoid a workspace-sized UTF-8 allocation and reuse bounded scratch space', t => {
   const input = snapshot();
   input.sessions = Array.from({ length: 32 }, (_, i) => ({
