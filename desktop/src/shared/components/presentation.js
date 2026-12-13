@@ -87,6 +87,9 @@ export function getRunAnnouncement(state, message) {
 /** @param {{ state: unknown; elapsedMs?: number }} trace */
 export function formatTraceLabel(trace, model = false) {
   const elapsed = typeof trace.elapsedMs === 'number' && Number.isFinite(trace.elapsedMs) ? Math.max(0, trace.elapsedMs) : 0;
+  const duration = `${(elapsed / 1000).toFixed(1)} 秒`;
+  // The open timeline identifies the live step, including tools between text chunks.
+  if (model && (trace.state === 'working' || trace.state === 'streaming')) return `运行记录 · ${duration}`;
   const label = model && trace.state === 'stopped' ? '已停止接收' : getRunPresentation(trace.state).label;
-  return `运行记录 · ${label} · ${(elapsed / 1000).toFixed(1)} 秒`;
+  return `运行记录 · ${label} · ${duration}`;
 }
