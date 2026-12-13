@@ -23,7 +23,7 @@ function node(doc, tag = 'div') {
     focus() { doc.activeElement = this; }, select() {}, showModal() { this.open = true; }, close() { this.open = false; Promise.resolve().then(() => this.fire('close')); },
   };
 }
-function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange } = {}) {
+function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange, onSave } = {}) {
   const doc = { createElement(tag) { return node(doc, tag); } };
   doc.createTextNode = text => Object.assign(node(doc, '#text'), { textContent: text });
   doc.createElementNS = (_namespace, tag) => node(doc, tag);
@@ -33,7 +33,8 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   const restoredViews = [];
   let revision = 3;
   const store = { async load() { if (loadError) throw new Error('offline'); return { revision, snapshot: writes.at(-1) ?? loaded }; },
-    async save(snapshot, expected) {
+    async save(snapshot, expected, options) {
+      onSave?.(options);
       if (expected !== revision || (typeof saveError === 'function' ? saveError() : saveError)) throw Object.assign(new Error('Conflict'), { code: 'conflict' });
       writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: ++revision };
     }, close() {} };
@@ -735,6 +736,25 @@ test('archive transaction failure after a successful pre-save does not mutate th
   assert.notEqual(workspace.getCurrentSession().archived, true); assert.equal(app.args.input.value, 'preserved');
   assert.notEqual(app.writes.at(-1).sessions[0].archived, true);
   assert.ok(find(dialog, 'archive-session')); workspace.destroy();
+});
+
+test('only navigation checks and viewport saves opt into conditional writes', async () => {
+  const modes = [];
+  const app = harness({ projectScoped: true, onSave: options => modes.push(options?.ifChanged === true) });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  await workspace.selectProject('a'); await workspace.flush();
+  modes.length = 0;
+  await workspace.selectProject('b');
+  await workspace.selectProject('b');
+  workspace.conversation.restoreViewState({ scrollTop: 210, followLatest: false });
+  app.args.scroll.fire('scroll'); await tick();
+  app.args.scroll.fire('scroll'); await tick();
+  app.args.input.fire('input'); await tick();
+  await workspace.flush();
+  await workspace.associateCurrentSession('a');
+  assert.deepEqual(modes, [true, false, true, false, true, false, false, false, false]);
+  workspace.destroy();
 });
 
 test('project switching preserves A/B drafts, remembers sessions after reload and does not remount', async () => {
