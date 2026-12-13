@@ -190,6 +190,24 @@ test('write abort and quota failures preserve previous record and revision', asy
   store.close();
 });
 
+test('sparse message parts fail validation before save, restore or export without overwriting history', async () => {
+  const value = snapshot();
+  value.sessions[0].messages.push({ id: 'a1', role: 'assistant', text: '', status: 'streaming', parts: new Array(1) });
+  for (const options of [{}, { restore: true }, { mode: 'export' }]) {
+    assert.throws(() => normalizeSessionSnapshot(value, options), code('invalid'));
+  }
+
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  await store.save(snapshot(), 0);
+  await assert.rejects(store.save(value, 1), code('invalid'));
+  assert.deepEqual(await store.load(), { revision: 1, snapshot: snapshot() });
+  db.records.set('my-miniprogram', { revision: 2, snapshot: value });
+  await assert.rejects(store.load(), code('invalid'));
+  await assert.rejects(store.save(snapshot(), 2), code('invalid'));
+  assert.deepEqual(db.records.get('my-miniprogram'), { revision: 2, snapshot: value });
+  store.close();
+});
+
 test('invalid stored records are preserved and cannot be overwritten by a fresh save', async () => {
   const db = fakeIDB(); db.records.set('my-miniprogram', { revision: 4, snapshot: { version: 2 } });
   const store = createSessionStore({ indexedDB: db });
