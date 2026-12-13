@@ -23,7 +23,7 @@ function node(doc, tag = 'div') {
     focus() { doc.activeElement = this; }, select() {}, showModal() { this.open = true; }, close() { this.open = false; Promise.resolve().then(() => this.fire('close')); },
   };
 }
-function harness({ loaded = null, loadError = false, saveError = false, layout, projectScoped, onOpenDataSettings, onSessionChange } = {}) {
+function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange } = {}) {
   const doc = { createElement(tag) { return node(doc, tag); } };
   doc.createTextNode = text => Object.assign(node(doc, '#text'), { textContent: text });
   doc.createElementNS = (_namespace, tag) => node(doc, tag);
@@ -63,7 +63,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
     },
   });
   vm.runInContext(source.replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*\};\r?\n/gm, '').replace(/export /g, ''), context);
-  const args = { host, input, layout, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
+  const args = { host, input, layout, storageStatus, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
     onSessionChange(session) { lifecycle.push(session.id); onSessionChange?.(session, scroll); } };
   const mounting = context.mountSessionWorkspace(args);
   return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
@@ -156,7 +156,7 @@ test('a failed data dialog initialization keeps later close callbacks safe and s
 });
 
 test('failed UI apply after commit offers reload instead of retry or stale backup', () => {
-  const context = vm.createContext({ temporaryMode: false, saved: {}, root: { dataset: {} },
+  const context = vm.createContext({ disposed: false, temporaryMode: false, saved: {}, root: { dataset: {} },
     notice: { contains: () => false }, doc: {}, temporary: {}, retry: {}, reload: {}, backup: {}, noticeText: {}, storageLabel: 'Saved' });
   const fn = source.match(/^ {2}function saveStatus\(state\) \{[^]*?^ {2}\}/m)[0];
   vm.runInContext(fn, context);
@@ -190,6 +190,38 @@ test('restores existing sessions without replacing schema fields and flushes on 
   app.win.fire('pagehide', { persisted: true }); await tick();
   assert.ok(app.lifecycle.includes('stop')); assert.ok(!app.lifecycle.includes('destroy'));
   workspace.destroy();
+});
+
+test('an external save status stays accurate through read errors, temporary use and save conflicts', async () => {
+  const status = node(null, 'span');
+  const offline = harness({ layout: 'sidebar', loadError: true, storageStatus: status });
+  assert.equal(status.textContent, '正在读取历史…');
+  await tick();
+  assert.equal(status.textContent, '历史暂不可用');
+  assert.equal(status.role, 'status');
+  assert.equal(find(offline.host, 'save-status'), undefined);
+  find(offline.host, 'temporary').click();
+  const temporary = await offline.mounting;
+  assert.equal(status.textContent, '临时会话 · 未保存');
+  temporary.destroy();
+
+  const app = harness({ layout: 'sidebar', storageStatus: status });
+  const workspace = await app.mounting;
+  await workspace.flush();
+  assert.equal(status.textContent, '已保存在此浏览器');
+  app.setSaveError(true);
+  app.args.input.fire('input');
+  assert.equal(status.textContent, '正在保存…');
+  await workspace.flush();
+  assert.equal(status.textContent, '尚未保存');
+  workspace.destroy();
+
+  const closing = harness({ layout: 'sidebar', storageStatus: status });
+  const ready = await closing.mounting;
+  ready.destroy();
+  status.textContent = '会话不可用';
+  await tick();
+  assert.equal(status.textContent, '会话不可用');
 });
 
 test('read failure offers temporary mode without writing over existing history', async () => {
@@ -666,6 +698,14 @@ test('archive saved before UI apply failure directs reload without claiming no c
   assert.equal(app.writes.at(-1).sessions.find(item => item.id === 'session-1').archived, true);
   const notices = flatten(dialog).map(item => item.textContent || '').join(' ');
   assert.match(notices, /已保存.*重新载入/); assert.doesNotMatch(notices, /原会话未归档|操作未完成/);
+  dialog.close(); await tick();
+  const savedCount = app.writes.length;
+  app.args.input.value = '新输入的草稿'; app.args.input.fire('input');
+  assert.equal(await workspace.flush(), false);
+  assert.equal(app.writes.length, savedCount);
+  const label = find(app.host, 'save-status').textContent;
+  assert.doesNotMatch(label, /已保存/);
+  assert.match(label, /复制.*重新载入/);
   workspace.destroy();
 });
 
