@@ -24,6 +24,7 @@ function errorCode(error) {
   return (/** @type {{ code?: unknown } | null | undefined} */ (error))?.code;
 }
 
+const STREAM_SAVE_INTERVAL_MS = 66;
 let workspaceSequence = 0;
 
 // The caller owns its mounted composer and passes its existing input/send nodes.
@@ -205,7 +206,25 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     remember(snapshot); projectCurrentSessions = snapshot.projectCurrentSessions || [];
     return snapshot;
   }
-  function queueSave(ifChanged = false) { if (!disposed && !restoring) persistence?.schedule({ ifChanged }); }
+  // Keep the first painted reply immediate. Subsequent visible frames can
+  // share one full-history save, with a fixed deadline even under continuous input.
+  let nextStreamSave = 0;
+  /** @type {number | undefined} */
+  let streamTimer;
+  function cancelStreamSave() {
+    if (streamTimer !== undefined) win.clearTimeout(streamTimer);
+    streamTimer = undefined;
+  }
+  function saveStreamFrame() {
+    nextStreamSave = win.performance.now() + STREAM_SAVE_INTERVAL_MS;
+    void persistence?.flush({ frame: true });
+  }
+  function queueSave(ifChanged = false) {
+    if (disposed || restoring) return;
+    cancelStreamSave();
+    nextStreamSave = 0;
+    persistence?.schedule({ ifChanged });
+  }
   function schedule() { queueSave(); }
   function renderTitle() {
     if (!recent) {
@@ -307,10 +326,30 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       const session = current();
       session.messages[session.messages.length - 1] = message;
       onSessionChange?.(session, true);
-      // Capture new text and its automatic scroll together. Hidden frames may never run.
-      if (!disposed && !restoring) persistence?.schedule({ defer: pendingFrame && doc.visibilityState === 'visible' });
+      // A previous timer cannot acknowledge new text before its viewport is painted.
+      if (disposed || restoring) return;
+      if (pendingFrame && doc.visibilityState === 'visible') {
+        cancelStreamSave();
+        persistence?.schedule({ defer: true });
+      } else schedule();
     },
-    onStreamFrame() { void persistence?.flush({ frame: true }); },
+    onStreamFrame() {
+      if (disposed || restoring || !persistence?.hasUnsavedChanges()) return;
+      const wait = nextStreamSave - win.performance.now();
+      if (wait <= 0 || doc.visibilityState !== 'visible') saveStreamFrame();
+      else {
+        const timer = win.setTimeout(() => {
+          if (timer !== streamTimer) return;
+          streamTimer = undefined;
+          saveStreamFrame();
+        }, wait);
+        streamTimer = timer;
+      }
+      // Even an immediate flush can be queued behind a slow transaction.
+      // Recognize this frame's follow scroll before the store captures it.
+      const session = current();
+      if (scroll.scrollTop !== session.viewState?.scrollTop) session.viewState = conversation.getViewState();
+    },
     getDraftContext: () => ({ references: [...(current().references || [])], pendingScenario: current().pendingScenario || 'normal' }),
     setDraftContext(context) {
       Object.assign(current(), context, { references: [...(context.references || [])] });
@@ -765,7 +804,12 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   }
   /** @param {BeforeUnloadEvent} event */
   function guard(event) {
-    if (mutationBusy || temporaryMode || persistence?.hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
+    if (mutationBusy || temporaryMode || persistence?.hasUnsavedChanges()) {
+      event.preventDefault();
+      event.returnValue = '';
+      cancelStreamSave();
+      void persistence?.flush();
+    }
   }
   function destroy() {
     if (disposed) return;
