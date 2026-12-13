@@ -197,9 +197,16 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     for (const msg of item.messages) {
       if (messageIds.has(msg.id)) invalid(); messageIds.add(msg.id);
       if (msg.sourceUserId && !users.has(msg.sourceUserId)) invalid();
-      if (msg.parts && msg.parts.length > 1) {
-        const projectTools = msg.parts.flatMap(part => part.type === 'tool' && part.tool.kind === 'project' ? [part.tool] : []);
-        if (projectTools.length > 2 || (projectTools.length === 2 && projectTools[0].toolCallId === projectTools[1].toolCallId)) invalid();
+      if (msg.parts) {
+        let projectCalls;
+        for (const part of msg.parts) {
+          // Array.map skips empty slots. They cannot round-trip through a JSON backup.
+          if (!part) invalid();
+          if (part.type !== 'tool' || part.tool.kind !== 'project') continue;
+          projectCalls ??= new Set();
+          if (projectCalls.size >= 2 || projectCalls.has(part.tool.toolCallId)) invalid();
+          projectCalls.add(part.tool.toolCallId);
+        }
       }
       if (!restore) continue;
       const interrupted = active(msg.status) || active(msg.trace?.state) || msg.tool?.state === 'running' || msg.parts?.some(part => part.type === 'tool' && part.tool.state === 'running');
