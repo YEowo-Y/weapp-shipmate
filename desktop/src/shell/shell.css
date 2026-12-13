@@ -1311,9 +1311,8 @@ details[open] > summary > .shell-wf-chevron {
   margin: var(--ds-space-2) 0 0;
   padding: 2px 0 2px 14px;
   border-left: 2px solid var(--ds-hairline-strong);
-  font-family: var(--ds-font-reading);
-  font-size: 15px;
-  line-height: 1.72;
+  font-size: var(--ds-text-body);
+  line-height: var(--ds-leading-body);
   color: var(--ds-ink-1);
 }
 

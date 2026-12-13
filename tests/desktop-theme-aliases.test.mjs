@@ -21,6 +21,28 @@ test('legacy settings, dashboard and sync diagram layouts ship only with the sta
   }
 });
 
+test('desktop UI, headings and prose use the Codex desktop default family', () => {
+  const polish = readStyle('src/product-polish.css');
+  const shell = readStyle('src/shell/shell.css');
+  assert.deepEqual(declarations(design, 'ds-font-sans'), ['-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif']);
+  assert.deepEqual(declarations(design, 'ds-font-display'), ['var(--ds-font-sans)']);
+  assert.deepEqual(declarations(design, 'ds-weight-regular'), ['430']);
+  assert.match(readStyle('src/home.css'), /\.home-heading h2\s*\{[^}]*font-family:\s*var\(--ds-font-display\)/u);
+  assert.match(polish, /\.desktop-app\[data-theme\]\s*\{[^}]*font-family:\s*var\(--ds-font-sans\)/u);
+  assert.doesNotMatch(polish, /\.msg--agent \.msg__text\s*\{[^}]*font-family:/u);
+  assert.deepEqual(declarations(design, 'ds-text-caption'), ['var(--ds-text-meta)']);
+  assert.deepEqual(declarations(design, 'ds-text-meta'), ['12px']);
+  assert.deepEqual(declarations(design, 'ds-text-body'), ['var(--message-font-size, 16px)']);
+  assert.match(shell, /\.shell-quote\s*\{[^}]*font-size:\s*var\(--ds-text-body\)/u);
+  assert.doesNotMatch(shell, /\.shell-quote\s*\{[^}]*font-family:/u);
+});
+
+test('desktop code uses the Codex monospace fallback order and 12px block size', () => {
+  assert.deepEqual(declarations(design, 'ds-font-mono'), ['ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace']);
+  assert.match(readStyle('src/product-polish.css'), /\.markdown-code pre\s*\{[^}]*font-size:\s*var\(--ds-text-meta\)/u);
+  assert.doesNotMatch(design, /@font-face/u);
+});
+
 test('the desktop design system is the single owner of shared aliases', () => {
   const colorAliases = [
     'bg', 'surface', 'surface-2', 'surface-3', 'border', 'border-2', 'text', 'text-2', 'text-3',
