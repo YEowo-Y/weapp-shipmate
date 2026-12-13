@@ -136,6 +136,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
     agentTools.destroy();
     context.destroy();
     models?.destroy();
+    node('#session-empty').hidden = false;
     storageStatus.textContent = '会话不可用';
     status.textContent = '本地会话初始化失败，请重新打开页面。项目检查与报告复制仍可使用。';
     input.disabled = sendButton.disabled = true;
