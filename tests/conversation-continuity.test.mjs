@@ -1378,6 +1378,30 @@ for (const terminal of ['complete', 'stopped']) {
   });
 }
 
+test('stream saves are released after painting or canceling a frame exactly once', () => {
+  const clock = frameClock();
+  const pending = [], released = [];
+  const app = harness([], {
+    documentView: clock.documentView,
+    planFactory: () => ({ chunks: ['1', '2', '3'], workingDelayMs: 1, chunkDelayMs: 1 }),
+    onStreamMessage(message, queued) { pending.push([message.text, queued]); },
+    onStreamFrame() { released.push(app.list.querySelector('.msg--agent')?.querySelector('.msg__text')?.textContent); },
+  });
+  app.view.submit({ input: 'Test' });
+  app.step(); app.step();
+  assert.deepEqual(pending, [['1', true], ['12', true]]);
+  assert.deepEqual(released, []);
+  clock.draw();
+  assert.deepEqual(released, ['12']);
+  app.step();
+  const canceled = [...clock.frames.values()][0];
+  app.view.stop();
+  assert.equal(released.length, 2);
+  canceled();
+  assert.equal(released.length, 2);
+  app.view.destroy();
+});
+
 test('switching sessions and destroying the view discard queued stream frames', () => {
   const clock = frameClock();
   const app = harness([], { documentView: clock.documentView });
@@ -1506,6 +1530,25 @@ test('editing snapshots original references and restores the independent scenari
   assert.equal(requests[1].pendingScenario, 'timeout'); assert.equal(context.pendingScenario, 'normal');
   context.references.push('later.json');
   assert.deepEqual(app.view.getMessages().filter(message => message.role === 'user').at(-1).references, ['draft.json']);
+  app.view.destroy();
+});
+
+test('restoring many independent code readers scans the message once', () => {
+  const text = Array.from({ length: 80 }, (_, i) => '```js\n' + i + '\n```').join('\n\n');
+  const app = harness([{ id: 'dense', role: 'assistant', status: 'complete', text }]);
+  const article = app.list.children[0];
+  const saved = app.view.getViewState();
+  assert.equal(saved.readingPositions.length, 80);
+  saved.readingPositions.forEach((item, i) => { item.left = i + 1; });
+  const query = article.querySelectorAll.bind(article);
+  let scans = 0;
+  article.querySelectorAll = selector => {
+    if (selector.includes('reading-key')) scans++;
+    return query(selector);
+  };
+  app.view.restoreViewState(saved);
+  assert.equal(scans, 1);
+  assert.deepEqual(query('pre').map(node => node.scrollLeft), saved.readingPositions.map(item => item.left));
   app.view.destroy();
 });
 
