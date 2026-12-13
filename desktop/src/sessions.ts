@@ -12,6 +12,9 @@ import type { Artifact } from './projects';
 export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact: Artifact) => void; onToolResults?: () => Promise<void>; onOpenSettings?: (anchor?: HTMLElement | null) => void; onOpenDataSettings?: (anchor?: HTMLElement | null) => void } = {}) {
   const node = <T extends HTMLElement>(selector: string) => document.querySelector(selector) as T;
   const status = node('#desktopConversationStatus');
+  const storageStatus = node('#desktopSaveStatus');
+  const host = node('#sessionHost'), projectNavigation = node('#desktop-project-navigation');
+  let destroyWorkspace: (() => void) | undefined;
   const contextNode = document.createElement('div');
   const { root, input, sendButton } = mountComposer(node('#desktopComposer'), {
     inputId: 'desktopInput', sendId: 'desktopSend', label: '发送消息',
@@ -29,11 +32,11 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
   }
   try {
     const workspace = await mountSessionWorkspace({
-      host: node('#sessionHost'), input, sendButton, scroll: node('#desktopScroll'),
+      host, input, sendButton, scroll: node('#desktopScroll'),
       list: node('#desktopMessages'), status, jumpButton: node('#desktopJump'),
       onOpenDataSettings: options.onOpenDataSettings ? (anchor: HTMLElement) => { if (!disposed) options.onOpenDataSettings?.(anchor); } : undefined,
-      layout: 'sidebar', projectScoped: true, workspace: 'desktop-local', storageLabel: '已保存在此设备',
-      projectNavigation: node('#desktop-project-navigation'), navigationHeader: node('#desktop-sidebar-heading'),
+      layout: 'sidebar', projectScoped: true, workspace: 'desktop-local', storageStatus, storageLabel: '已保存在此设备',
+      projectNavigation, navigationHeader: node('#desktop-sidebar-heading'),
       conversationOptions: {
         requireModel: true, allowRecords: true, getSendShortcut: readSendKey,
         async transport(args) {
@@ -80,6 +83,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
         if (event.type === 'agent-tool' && event.toolEvent?.type === 'tool-output-available') resultsPending = true;
       },
     });
+    destroyWorkspace = workspace.destroy;
     const picker = root.querySelector('.agent-composer__model') as HTMLButtonElement;
     models = mountModelConnections({ picker,
       onManage: () => openSettings(picker),
@@ -122,11 +126,18 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
       },
     };
   } catch {
+    disposed = true;
+    if (destroyWorkspace) {
+      // Project tools remain usable when the conversation UI cannot start.
+      host.before(projectNavigation);
+      destroyWorkspace();
+    }
     agentTools.destroy();
     context.destroy();
     models?.destroy();
+    storageStatus.textContent = '会话不可用';
     status.textContent = '本地会话初始化失败，请重新打开页面。项目检查与报告复制仍可使用。';
-    sendButton.disabled = true;
+    input.disabled = sendButton.disabled = true;
     return null;
   }
 }
