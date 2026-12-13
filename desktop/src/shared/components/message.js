@@ -21,7 +21,7 @@ import { renderMessageText } from './message-markdown.js';
 /** @typedef {import('../guide-contract.js').GuideResult} GuideResult */
 /** @typedef {{ result?: unknown; error?: SessionMessage['error']; messageId?: string; provenance?: SessionMessage['provenance'] }} ToolCardContext */
 /** @typedef {Omit<NonNullable<SessionMessage['trace']>, 'kind'> & { kind?: 'guide' | 'model' }} RunTrace */
-/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] }} TraceStep */
+/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase']; reply?: boolean }} TraceStep */
 
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
@@ -356,8 +356,11 @@ const LIVE_RUN_STATES = new Set(['working', 'streaming']);
 const TOOL_STATES = new Set(['running', 'success', 'fail', 'canceled']);
 /** @param {SessionMessage['status']} state */
 export function isLiveRun(state) { return state !== undefined && LIVE_RUN_STATES.has(state); }
-/** @param {Pick<RenderMessage, 'status' | 'parts' | 'tool' | 'text' | 'error' | 'live'>} message */
-export function getTraceSteps(message) {
+/**
+ * @param {Pick<RenderMessage, 'status' | 'parts' | 'tool' | 'text' | 'error' | 'live'>} message
+ * @param {boolean} [writing]
+ */
+export function getTraceSteps(message, writing) {
   const live = isLiveRun(message.status);
   /** @type {RenderPart[]} */
   const parts = message.parts || (message.tool ? [{ type: 'tool', tool: message.tool }] : []);
@@ -368,9 +371,16 @@ export function getTraceSteps(message) {
     const label = part.tool.kind === 'project' && part.tool.state === 'canceled' ? '未收到结果' : getToolPresentation(part.tool.state).label;
     steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase: getToolPhase(part.tool.state).phase });
   }
-  const hasText = parts.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim()) || Boolean(message.text?.trim());
-  if (live) steps.push({ label: hasText ? '正在撰写回答' : '正在准备', phase: 'running' });
-  else if (hasText) steps.push({ label: message.status === 'stopped' && message.live ? '已收到部分回复' : '已生成回答', phase: 'success' });
+  if (live) {
+    if (!steps.some(step => step.phase === 'running')) {
+      const waiting = !message.live ? '正在准备' : steps.length > 1 ? '等待模型继续回复' : '等待模型回复';
+      const started = writing ?? (parts.at(-1)?.type !== 'tool' && Boolean(message.text?.trim()));
+      steps.push({ label: started ? '正在撰写回答' : waiting, phase: 'running', reply: true });
+    }
+  } else if (message.text?.trim() || parts.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim())) {
+    const partial = message.live && (message.status === 'stopped' || message.status === 'error');
+    steps.push({ label: partial ? '已收到部分回复' : '已生成回答', phase: 'success' });
+  }
   if (message.status === 'stopped') steps.push({ label: message.live ? '已停止接收，后台取消未确认' : '已停止', phase: 'error' });
   if (message.status === 'error' || message.error) steps.push({ label: '本次执行未完成', phase: 'error' });
   return steps;
@@ -401,6 +411,7 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
     for (const step of steps) {
       const item = element(doc, 'li', 'run-trace__step', step.label);
       item.dataset.phase = step.phase;
+      if (step.reply) item.dataset.reply = 'true';
       list.append(item);
     }
     body.append(list);
@@ -435,8 +446,12 @@ export function createMessageActions(doc, message, { canRegenerate = false } = {
   return actions;
 }
 
-/** @param {Document} doc @param {RenderMessage} message */
-export function createMessage(doc, message, { canRegenerate = false } = {}) {
+/**
+ * @param {Document} doc
+ * @param {RenderMessage} message
+ * @param {{ canRegenerate?: boolean; textNodes?: Map<number, HTMLDivElement>; writing?: boolean }} [options]
+ */
+export function createMessage(doc, message, { canRegenerate = false, textNodes, writing } = {}) {
   const article = element(doc, 'article', `msg ${message.role === 'user' ? 'msg--user' : 'msg--agent'} msg--${message.status || 'complete'}`);
   article.dataset.component = 'message';
   article.dataset.messageId = message.id;
@@ -470,11 +485,14 @@ export function createMessage(doc, message, { canRegenerate = false } = {}) {
   content.forEach((part, index) => {
     let node;
     if (part.type === 'text') {
-      node = element(doc, 'div', 'msg__text');
-      node.dataset.role = message.role;
-      node.dataset.messageId = message.id;
-      node.dataset.partIndex = String(index);
-      updateMessageText(node, part.text);
+      node = textNodes?.get(index);
+      if (!node) {
+        node = element(doc, 'div', 'msg__text');
+        node.dataset.role = message.role;
+        node.dataset.messageId = message.id;
+        node.dataset.partIndex = String(index);
+        updateMessageText(node, part.text);
+      }
     } else if (part.type === 'tool') {
       node = createToolCard(doc, part.tool, { result: part.result, error: part.error, messageId: message.id, provenance: message.provenance });
     }
@@ -523,7 +541,7 @@ export function createMessage(doc, message, { canRegenerate = false } = {}) {
     if (!message.record && message.error.retryable) error.append(action(doc, '重试本次请求', 'retry', message.id));
     article.append(error);
   }
-  if (message.trace) article.append(createRunTrace(doc, { ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind }, message.live, getTraceSteps(message), imported));
+  if (message.trace) article.append(createRunTrace(doc, { ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind }, message.live, getTraceSteps(message, writing), imported));
   if (!report) article.append(createMessageActions(doc, message, { canRegenerate }));
   return article;
 }
