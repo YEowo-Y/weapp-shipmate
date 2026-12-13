@@ -172,10 +172,14 @@ function sessionSchema(exporting) {
 }
 
 // Only used on normalized data. Count one separator per entry, including the last.
-// A JSON escape needs at most six ASCII bytes per UTF-16 unit, including lone surrogates.
 /** @param {unknown} value @param {number} remaining @param {number} [depth] @returns {number} */
 function jsonByteUpperBound(value, remaining, depth = 0) {
-  if (typeof value === 'string') return 2 + 6 * value.length;
+  if (typeof value === 'string') {
+    // Tabs, newlines, quotes and backslashes need only two bytes after escaping.
+    // Other controls and surrogate units may need a six-byte JSON escape.
+    const bytesPerUnit = /[^\t\n\r\u0020-\ud7ff\ue000-\uffff]/.test(value) ? 6 : 3;
+    return 2 + bytesPerUnit * value.length;
+  }
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value).length;
   // Deep or custom values fall back to the exact, bounded encoder.
   if (depth >= 12 || typeof value !== 'object' || 'toJSON' in value) return Infinity;
