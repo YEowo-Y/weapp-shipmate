@@ -274,6 +274,22 @@ test('message history well below the storage limit needs no serialized copy or U
   assert.deepEqual(actual, value);
 });
 
+test('long text that fits the three-byte bound avoids encoding while controls and lone surrogates stay exact', t => {
+  const input = snapshot();
+  const message = input.sessions[0].messages[0];
+  message.text = '问题\t"\\\r\n'.repeat(4096);
+  const into = t.mock.method(globalThis.TextEncoder.prototype, 'encodeInto');
+  const limit = message.text.length * 3 + 4096;
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: limit }), input);
+  assert.equal(into.mock.callCount(), 0);
+  for (const unit of ['\0', '\u000b', '\u001f', '\ud800', '\udfff']) {
+    message.text = unit.repeat(4096);
+    const bytes = Buffer.byteLength(JSON.stringify(input));
+    assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
+    assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), input);
+  }
+});
+
 test('near the limit the exact JSON bytes decide even for escaped and nested message history', () => {
   const value = snapshot();
   value.sessions.push({ id: 'second', title: '\ud800', draft: '🚢', messages: [] });
@@ -305,6 +321,20 @@ test('capacity checks account for inherited JSON conversion and empty array slot
     assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
     assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
   }
+});
+
+test('a custom array mapping to NaN is counted at its serialized null size', () => {
+  class NumericReferences extends Array {
+    map(fn) { return Array.from(super.map(fn), Number); }
+  }
+  const input = snapshot();
+  const references = new NumericReferences(500).fill('x');
+  input.sessions[0].references = references;
+  input.sessions[0].messages[0].references = references;
+  const normalized = normalizeSessionSnapshot(input, { maxBytes: Infinity });
+  const bytes = Buffer.byteLength(JSON.stringify(normalized));
+  assert.deepEqual(normalizeSessionSnapshot(input, { maxBytes: bytes }), normalized);
+  assert.throws(() => normalizeSessionSnapshot(input, { maxBytes: bytes - 1 }), code('limit'));
 });
 
 test('multiple sessions with custom JSON conversion are measured as one archive', () => {
