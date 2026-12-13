@@ -110,8 +110,12 @@ desktopTest('the composer footer uses the live workspace status and avoids a sta
 });
 
 desktopTest('desktop workspace startup failure is visible and does not fabricate a session', async () => {
+  const html = readFileSync(new URL('../desktop/index.html', import.meta.url), 'utf8');
+  assert.match(html, /<section id="session-empty"[^>]*\bhidden\b/);
   const app = harness({ fail: true });
+  app.nodes.get('#session-empty').hidden = true;
   assert.equal(await app.mount(), null);
+  assert.equal(app.nodes.get('#session-empty').hidden, false);
   assert.equal(app.nodes.get('#desktopSaveStatus').textContent, '会话不可用');
   assert.match(app.nodes.get('#desktopConversationStatus').textContent, /会话.*失败/);
 });
