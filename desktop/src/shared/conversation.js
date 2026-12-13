@@ -2,6 +2,7 @@
 /* global navigator, window */
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
 import { createMessage, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
+import { renderMessageText } from './components/message-markdown.js';
 import { getReviewPresentation, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
 import { createIcon } from './components/icons.js';
 import { GUIDE_SUBJECTS, validateGuideInput, validateGuideResult } from './guide-contract.js';
@@ -123,6 +124,8 @@ export function mountConversation(options) {
   let writing = false;
   /** @type {Set<number>} */
   const dirtyTextParts = new Set();
+  /** @type {import('./components/message-markdown.js').InlineCache | undefined} */
+  let streamInlines;
   /** @type {number | null} */
   let streamFrame = null;
   /** @type {string | null} */
@@ -563,6 +566,7 @@ export function mountConversation(options) {
     const frame = streamFrame;
     streamFrame = null;
     dirtyTextParts.clear();
+    streamInlines = undefined;
     if (frame !== null) {
       view?.cancelAnimationFrame?.(frame);
       options.onStreamFrame?.();
@@ -588,7 +592,8 @@ export function mountConversation(options) {
           text.dataset.role = message.role;
           parts.append(text);
         }
-        updateMessageText(text, part.text);
+        streamInlines ??= { entries: [] };
+        renderMessageText(text, part.text, { stream: streamInlines });
       }
     }
     dirtyTextParts.clear();
@@ -608,6 +613,7 @@ export function mountConversation(options) {
 
   /** @param {ConversationMessage} message */
   function patchMessage(message) {
+    if (message.id === activeAssistantId && !isConversationActive(message.status ?? CONVERSATION_STATES.IDLE)) streamInlines = undefined;
     const pending = message.id === activeAssistantId && streamFrame !== null ? new Set(dirtyTextParts) : null;
     if (pending) {
       // Settle any reflow while the article can still anchor the viewport.
