@@ -13,6 +13,7 @@
  */
 export function createSessionPersistence({ store, revision = 0, getSnapshot, onStatus = () => {} }) {
   let generation = 0;
+  let flushThrough = 0;
   let committed = 0;
   let conditional = false;
   /** @type {SaveStatus['state']} */
@@ -34,8 +35,11 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
   }
 
   async function drain() {
-    while (!disposed && generation !== committed && state !== 'error') {
-      const writing = generation;
+    // An earlier transaction may finish before the next text frame. Only start
+    // a new snapshot if that frame or a non-deferred edit has requested it.
+    while (!disposed && committed < flushThrough && state !== 'error') {
+      // The live snapshot can include newer text whose viewport has not painted yet.
+      const writing = flushThrough;
       const ifChanged = conditional;
       conditional = false;
       let phase = 'snapshot-failed';
@@ -63,20 +67,22 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
   }
 
   function flush() {
+    flushThrough = generation;
     if (active) return active;
     if (disposed || !hasUnsavedChanges() || state === 'error') return Promise.resolve(getState());
     active = Promise.resolve().then(drain);
     return active;
   }
 
-  function schedule({ ifChanged = false } = {}) {
+  function schedule({ ifChanged = false, defer = false } = {}) {
     if (disposed) return;
     // Never coalesce a required write into a conditional one.
     conditional = ifChanged && state === 'saved' && !hasUnsavedChanges();
     generation++;
     if (state !== 'error') state = 'saving';
     publish();
-    void flush();
+    // Report dirty immediately. A visible text frame may supply the flush after layout.
+    if (!defer) void flush();
   }
 
   function retry() {
