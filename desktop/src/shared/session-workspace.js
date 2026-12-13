@@ -44,7 +44,7 @@ let workspaceSequence = 0;
  *   layout?: string;
  *   projectScoped?: boolean;
  *   onEvent?: (event: ConversationEvent) => void;
- *   onSessionChange?: (session: Session) => void;
+ *   onSessionChange?: (session: Session, textOnly?: boolean) => void;
  *   onSessionOpen?: (session: Session) => void;
  *   onOpenDataSettings?: (anchor: HTMLElement) => void;
  *   projectNavigation?: HTMLElement | null;
@@ -215,8 +215,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     }
     // Session identity stays stable while a reply streams, including the focused row.
     const visible = sessions.filter(session => !session.archived && inScope(session));
+    const visibleIds = new Set(visible.map(session => session.id));
     for (const [id, entry] of recentRows) {
-      if (!visible.some(session => session.id === id)) { entry.dispose(); entry.container.remove(); recentRows.delete(id); }
+      if (!visibleIds.has(id)) { entry.dispose(); entry.container.remove(); recentRows.delete(id); }
     }
     for (let index = 0; index < visible.length; index++) {
       const session = visible[index];
@@ -229,11 +230,15 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         const menu = element('wa-dropdown'); menu.setAttribute('placement', 'bottom-end');
         const trigger = actionButton('会话操作', 'session-actions', { icon: 'ellipsis', appearance: 'plain' });
         trigger.setAttribute('slot', 'trigger');
-        const renameItem = element('wa-dropdown-item', '', '重命名'); renameItem.setAttribute('value', 'rename');
-        const archiveItem = element('wa-dropdown-item', '', '归档'); archiveItem.setAttribute('value', 'archive');
-        archiveItem.title = '归档并保留内容；当前回复将停止';
-        archiveItem.disabled = temporaryMode;
-        menu.append(trigger, renameItem, archiveItem);
+        menu.append(trigger);
+        // wa-show runs before the dropdown selects and focuses its first item.
+        menu.addEventListener('wa-show', () => {
+          const renameItem = element('wa-dropdown-item', '', '重命名'); renameItem.setAttribute('value', 'rename');
+          const archiveItem = element('wa-dropdown-item', '', '归档'); archiveItem.setAttribute('value', 'archive');
+          archiveItem.title = '归档并保留内容；当前回复将停止';
+          archiveItem.disabled = temporaryMode;
+          menu.append(renameItem, archiveItem);
+        }, { once: true });
         const dispose = bindActionMenu(menu, action => {
           if (disposed || mutationBusy) return;
           if (action === 'rename') renameSession(trigger, session.id);
@@ -267,6 +272,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   /** @param {Pick<import('./session-persistence.js').SaveStatus, 'state' | 'code'>} state */
   function saveStatus(state) {
     if (disposed) return;
+    if (state.state === 'saving' && root.dataset.saveState === 'saving') return;
     const applyFailed = state.code === 'apply-failed';
     const label = temporaryMode ? '临时会话 · 未保存' : applyFailed ? '请先复制新内容，再重新载入' : state.state === 'error' ? '尚未保存' : state.state === 'saving' ? '正在保存…' : storageLabel;
     if (saved.textContent !== label) saved.textContent = label;
@@ -296,7 +302,14 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   }
   input.disabled = sendButton.disabled = false;
   conversation = mountConversation({ ...conversationOptions, input, sendButton, scroll, list, status, jumpButton,
-    initialMessages: [],
+    initialMessages: [], deferInitialRender: true,
+    // Full-list observers still receive an independent snapshot on every chunk.
+    onStreamMessage: conversationOptions.onMessagesChange ? undefined : message => {
+      const session = current();
+      session.messages[session.messages.length - 1] = message;
+      onSessionChange?.(session, true);
+      schedule();
+    },
     getDraftContext: () => ({ references: [...(current().references || [])], pendingScenario: current().pendingScenario || 'normal' }),
     setDraftContext(context) {
       Object.assign(current(), context, { references: [...(context.references || [])] });
@@ -308,7 +321,10 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       current().messages = messages;
       const first = current().autoTitle && messages.find(message => message.role === 'user' && message.text.trim());
       if (first) { current().title = [...first.text.replace(/\s+/g, ' ').trim()].slice(0, 32).join(''); current().autoTitle = false; }
-      renderTitle(); conversationOptions.onMessagesChange?.(messages); if (!restoring) notifySession(); schedule();
+      if (!restoring) renderTitle();
+      conversationOptions.onMessagesChange?.(messages);
+      if (!restoring) notifySession();
+      schedule();
     },
     onEvent(event) { conversationOptions.onEvent?.(event); onEvent?.(event); },
   });
