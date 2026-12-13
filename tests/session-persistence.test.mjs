@@ -91,28 +91,32 @@ test('finishing an earlier transaction does not drain text still waiting for its
   assert.deepEqual(writes, [['started', 0], ['text and viewport', 1]]);
 });
 
-test('a delayed flush only acknowledges frames that requested a snapshot', async () => {
-  const first = deferred(), writes = [];
-  let text = 'a', viewport = 1;
-  const queue = createSessionPersistence({ getSnapshot: () => ({ text, viewport }), store: {
-    save(value, revision) {
-      writes.push(value);
-      return writes.length === 1 ? first.promise : Promise.resolve({ revision: revision + 1 });
-    },
-  } });
-  queue.schedule();
-  await tick();
-  text = 'ab'; viewport = 2;
-  queue.schedule({ defer: true });
-  const second = queue.flush();
-  text = 'abc';
-  queue.schedule({ defer: true });
-  first.resolve({ revision: 1 });
-  assert.equal((await second).dirty, true);
-  viewport = 3;
-  assert.equal((await queue.flush()).dirty, false);
-  assert.deepEqual(writes.at(-1), { text: 'abc', viewport: 3 });
-});
+for (const frame of [true, false]) {
+  test(`a delayed ${frame ? 'paint' : 'explicit flush'} acknowledges only requested frames`, async () => {
+    const first = deferred(), writes = [];
+    let text = 'a', viewport = 1;
+    const queue = createSessionPersistence({ getSnapshot: () => ({ text, viewport }), store: {
+      save(value, revision) {
+        writes.push(value);
+        return writes.length === 1 ? first.promise : Promise.resolve({ revision: revision + 1 });
+      },
+    } });
+    queue.schedule();
+    await tick();
+    text = 'ab'; viewport = 2;
+    queue.schedule({ defer: true });
+    const second = queue.flush({ frame });
+    text = 'abc';
+    queue.schedule({ defer: true });
+    first.resolve({ revision: 1 });
+    assert.equal((await second).dirty, true);
+    // A superseded paint can wait for the latest viewport. An explicit flush cannot.
+    assert.equal(writes.length, frame ? 1 : 2);
+    viewport = 3;
+    assert.equal((await queue.flush()).dirty, false);
+    assert.deepEqual(writes.at(-1), { text: 'abc', viewport: 3 });
+  });
+}
 
 test('transaction failure preserves dirty content and revision until explicit retry succeeds', async () => {
   let fails = true, calls = 0, snapshot = 'first';
