@@ -85,7 +85,13 @@ const isGuideInput = value => validateGuideInput(value).ok;
 /** @param {unknown} value @returns {value is AgentResult} */
 const isAgentResult = value => validateAgentResult(value).ok;
 
-/** @param {ConversationOptions & { input: HTMLTextAreaElement; sendButton: HTMLButtonElement; scroll: HTMLElement; list: HTMLElement; status: HTMLElement; jumpButton: HTMLElement }} options */
+/**
+ * @param {ConversationOptions & {
+ *   input: HTMLTextAreaElement; sendButton: HTMLButtonElement; scroll: HTMLElement;
+ *   list: HTMLElement; status: HTMLElement; jumpButton: HTMLElement;
+ *   deferInitialRender?: boolean; onStreamMessage?: (message: ConversationMessage) => void;
+ * }} options
+ */
 export function mountConversation(options) {
   const { input, sendButton, scroll, list, status, jumpButton } = options;
   if (!input || !sendButton || !scroll || !list || !status || !jumpButton) {
@@ -113,6 +119,7 @@ export function mountConversation(options) {
   let readingAnchor = null;
   /** @type {string | null} */
   let activeAssistantId = null;
+  let writing = false;
   /** @type {Set<number>} */
   const dirtyTextParts = new Set();
   /** @type {number | null} */
@@ -339,20 +346,23 @@ export function mountConversation(options) {
     if (Object.hasOwn(message, 'sourceUserId')) {
       return messages.find(item => item.role === 'user' && item.id === message.sourceUserId);
     }
-    return messages.slice(0, messages.indexOf(message)).reverse().find(item => item.role === 'user');
+    for (let index = messages.indexOf(message) - 1; index >= 0; index--) {
+      if (messages[index].role === 'user') return messages[index];
+    }
+    return undefined;
   }
 
-  /** @param {ConversationMessage} message */
-  function renderMessage(message) {
+  /** @param {ConversationMessage} message @param {Map<number, HTMLDivElement>} [textNodes] */
+  function renderMessage(message, textNodes) {
+    const source = !options.recordOnly && message.role === 'assistant' ? sourceUserMessage(message) : undefined;
     const article = createMessage(documentRef, message, {
-      canRegenerate: !options.recordOnly && Boolean(sourceUserMessage(message)),
+      canRegenerate: Boolean(source), textNodes, writing: message.id === activeAssistantId ? writing : undefined,
     });
     const guideCard = article.querySelector('[data-component="guide-result"]');
     if (guideCard) guideCardResults.set(guideCard, message.structuredResult);
     for (const control of actionControls(article)) {
       if (message.role === 'assistant' && message.guide && ['copy', 'copy-guide'].includes(control.dataset.action ?? '')) control.dataset.copyGuide = 'true';
       if (control.dataset.action === 'retry' || control.dataset.action === 'regenerate') {
-        const source = sourceUserMessage(message);
         const label = source?.guide ? '使用原参数重新生成上线清单' : source?.live ? `使用原模型 ${source.live.label || source.live.model} ${control.dataset.action === 'retry' ? '重试' : '重新生成'}` : '重新运行本地演示';
         control.setAttribute('aria-label', label);
         control.title = label;
@@ -445,7 +455,7 @@ export function mountConversation(options) {
     announce(started ? '已发起完整清单下载，请在浏览器下载列表中查看。' : '无法发起下载，请重试或复制完整清单。');
   }
 
-  function mountMessageWindow(nodes = messages.slice(messageWindow.start, messageWindow.end).map(renderMessage)) {
+  function mountMessageWindow(nodes = messages.slice(messageWindow.start, messageWindow.end).map(message => renderMessage(message))) {
     if (messageWindow.start > 0) nodes.unshift(earlierPage);
     if (messageWindow.end < messages.length) nodes.push(laterPage);
     list.replaceChildren(...nodes);
@@ -577,6 +587,13 @@ export function mountConversation(options) {
       }
     }
     dirtyTextParts.clear();
+    if (article && message.trace) {
+      const label = article.querySelector('.run-trace__label');
+      const value = formatTraceLabel(message.trace, Boolean(message.live));
+      if (label && label.textContent !== value) label.textContent = value;
+      const reply = article.querySelector('[data-reply]');
+      if (writing && reply && reply.textContent !== '正在撰写回答') reply.textContent = '正在撰写回答';
+    }
     const copy = /** @type {HTMLButtonElement | null | undefined} */ (article?.querySelector('[data-action="copy"]'));
     if (copy) copy.disabled = !message.text;
     invalidateChangedCopies();
@@ -586,7 +603,8 @@ export function mountConversation(options) {
 
   /** @param {ConversationMessage} message */
   function patchMessage(message) {
-    if (message.id === activeAssistantId && streamFrame !== null) {
+    const pending = message.id === activeAssistantId && streamFrame !== null ? new Set(dirtyTextParts) : null;
+    if (pending) {
       // Settle any reflow while the article can still anchor the viewport.
       settleViewportResize();
       cancelStreamFrame();
@@ -607,25 +625,28 @@ export function mountConversation(options) {
     const resultScroll = previousResult ? { top: previousResult.scrollTop, left: previousResult.scrollLeft } : null;
     const readers = /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('[data-reading-key]'));
     const readingPositions = Array.from(readers, node => ({ node, top: node.scrollTop, left: node.scrollLeft }));
+    // Removing a retained reader collapses the live Selection, even when its text survives.
+    const selection = documentRef.getSelection?.();
+    const selected = selection?.rangeCount === 1 && !selection.isCollapsed
+      ? { anchor: selection.anchorNode, start: selection.anchorOffset, focus: selection.focusNode, end: selection.focusOffset }
+      : null;
     // Live process accordions are force-opened; never persist that as a reader choice.
     const expanded = new Map([.../** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'))]
       .filter(node => node.dataset.live !== 'true')
       .map(node => [node.dataset.component, node.open]));
-    const replacement = renderMessage(message);
+    // Move the existing text nodes with their selection, code scroll and copy controls.
+    // Only a still-queued frame can have changed their Markdown since the last draw.
+    const textNodes = new Map();
+    for (const node of /** @type {NodeListOf<HTMLDivElement>} */ (article.querySelectorAll('.msg__text'))) {
+      const index = Number(node.dataset.partIndex);
+      const part = message.parts?.[index];
+      if (pending?.has(index) && part?.type === 'text') updateMessageText(node, part.text);
+      textNodes.set(index, node);
+    }
+    const replacement = renderMessage(message, textNodes);
     const previousGuide = article.querySelector('[data-component="guide-result"]');
     const nextGuide = replacement.querySelector('[data-component="guide-result"]');
     if (message.status === 'complete' && previousGuide && nextGuide && guideCardResults.get(previousGuide) === message.structuredResult) nextGuide.replaceWith(previousGuide);
-    // Keep the live text subtrees: code scroll, selection, and in-flight copy
-    // controls belong to the content, not to a tool/status update around it.
-    const textParts = /** @type {NodeListOf<HTMLDivElement>} */ (replacement.querySelectorAll('.msg__text'));
-    for (const nextText of textParts) {
-      const previousText = [.../** @type {NodeListOf<HTMLDivElement>} */ (article.querySelectorAll('.msg__text'))]
-        .find(node => node.dataset.partIndex === nextText.dataset.partIndex);
-      if (!previousText) continue;
-      const part = message.parts?.[Number(nextText.dataset.partIndex)];
-      updateMessageText(previousText, part?.type === 'text' ? part.text : message.text);
-      nextText.replaceWith(previousText);
-    }
     const disclosures = /** @type {NodeListOf<HTMLDetailsElement>} */ (replacement.querySelectorAll('details[data-component]'));
     for (const disclosure of disclosures) {
       const open = expanded.get(disclosure.dataset.component);
@@ -663,6 +684,11 @@ export function mountConversation(options) {
         nextFocus = replacement;
       }
       nextFocus.focus({ preventScroll: true });
+    }
+    if (selected?.anchor?.nodeValue && selected.focus?.nodeValue
+      && replacement.contains(selected.anchor) && replacement.contains(selected.focus)
+      && selected.start <= selected.anchor.nodeValue.length && selected.end <= selected.focus.nodeValue.length) {
+      selection?.setBaseAndExtent(selected.anchor, selected.start, selected.focus, selected.end);
     }
     // WebView2 clears the scroll offsets of retained code and table readers during reparenting.
     for (const { node, top, left } of readingPositions) {
@@ -704,13 +730,16 @@ export function mountConversation(options) {
     composer?.setAttribute('data-chat-state', state);
     input.closest('.conversation-shell, .center')?.setAttribute('data-chat-state', state);
     status.setAttribute('aria-atomic', 'true');
-    const announcement = getRunAnnouncement(state, assistantMessage());
-    if (status.dataset.state !== state) announce(announcement, 'run');
+    const turn = assistantMessage();
+    // A model can enter streaming with whitespace, or while a tool is still running.
+    if (status.dataset.state !== state && !(state === 'streaming' && turn?.live)) announce(getRunAnnouncement(state, turn), 'run');
     status.dataset.state = state;
   }
 
   function assistantMessage() {
-    return messages.find((message) => message.id === activeAssistantId);
+    if (!activeAssistantId) return undefined;
+    const tail = messages.at(-1);
+    return tail?.id === activeAssistantId ? tail : messages.find(message => message.id === activeAssistantId);
   }
 
   /** @param {import('./conversation-controller.js').ConversationEvent} event */
@@ -719,6 +748,7 @@ export function mountConversation(options) {
     options.onEvent?.(event);
     if (destroyed) return;
     if (event.type === 'run-start') {
+      writing = false;
       lastPlan = event.result;
       activeAssistantId = nextMessageId('assistant');
       messages.push({ id: activeAssistantId, role: 'assistant', sourceUserId: activeSourceUserId, text: '', parts: [], status: event.state, tool: null,
@@ -732,18 +762,18 @@ export function mountConversation(options) {
     if (current?.trace && current.trace.runId === event.runId) {
       current.trace = { runId: event.runId, state: event.state, elapsedMs: event.elapsedMs, ...(event.guide ? { kind: 'guide' } : {}) };
       if (current.tool) current.tool.state = event.toolState;
-      const article = findArticle(current.id);
-      const summary = article?.querySelector('.run-trace summary');
-      if (summary) {
-        const label = summary.querySelector?.('.run-trace__label');
-        (label || summary).textContent = formatTraceLabel(current.trace, Boolean(current.live));
-        const trace = /** @type {HTMLDetailsElement} */ (summary.parentElement);
-        trace.dataset.state = current.trace.state;
-        trace.dataset.tone = getRunPresentation(current.trace.state).tone;
-        // A settled run hands the accordion back to the reader, folded.
-        const live = ['working', 'streaming'].includes(current.trace.state);
-        if (trace.dataset.live === 'true' && !live) trace.open = false;
-        trace.dataset.live = String(live);
+      // Chunk timing and reply text share a paint. Structural events rebuild the trace below.
+      if (event.type === 'state') {
+        const trace = /** @type {HTMLDetailsElement | null | undefined} */ (findArticle(current.id)?.querySelector('.run-trace'));
+        if (trace) {
+          const label = trace.querySelector('.run-trace__label');
+          if (label) label.textContent = formatTraceLabel(current.trace, Boolean(current.live));
+          trace.dataset.state = current.trace.state;
+          trace.dataset.tone = getRunPresentation(current.trace.state).tone;
+          const live = ['working', 'streaming'].includes(current.trace.state);
+          if (trace.dataset.live === 'true' && !live) trace.open = false;
+          trace.dataset.live = String(live);
+        }
       }
     }
     if (current?.parts && event.type === 'agent-tool') {
@@ -764,7 +794,16 @@ export function mountConversation(options) {
       if (value.type === 'tool-input-error' || value.type === 'tool-output-error') {
         part.tool.state = 'fail'; part.error = { code: 'project_tool_error', message: value.errorText, retryable: false };
       }
-      if (value.type !== 'tool-input-delta') { emitMessages(); patchMessage(current); }
+      if (value.type !== 'tool-input-delta') {
+        writing = false;
+        emitMessages();
+        patchMessage(current);
+        const running = current.parts.some(item => item.type === 'tool' && item.tool.state === 'running');
+        const label = value.type === 'tool-input-start' ? '正在准备项目工具…'
+          : running ? '正在运行项目工具…'
+            : part.tool.state === 'success' ? '项目工具已返回，等待模型继续回复。' : '项目工具未完成，等待模型继续回复。';
+        if (status.textContent !== label) announce(label, 'tool');
+      }
     }
     if (current?.parts && event.type === 'tool-start') {
       current.tool = { ...event.tool, state: event.toolState };
@@ -782,8 +821,15 @@ export function mountConversation(options) {
       announce(event.guide ? '本机上线清单已生成。' : '工具演示已完成，正在生成说明…');
     }
     if (event.type === 'chunk') {
-      const message = assistantMessage();
+      const message = current;
       if (message?.parts) {
+        if (!writing && /\S/.test(event.chunk)) {
+          writing = true;
+          // The reader can be on another page, with no mounted trace to update.
+          if (message.live && !message.parts.some(item => item.type === 'tool' && item.tool.state === 'running')) {
+            announce('正在撰写回答。', 'run');
+          }
+        }
         message.text += event.chunk;
         let part = event.textId ? message.parts.find(part => part.type === 'text' && part.textId === event.textId) : message.parts.at(-1);
         if (!part || part.type !== 'text') {
@@ -804,7 +850,8 @@ export function mountConversation(options) {
           streamFrame = frame;
         }
       }
-      emitMessages();
+      if (message && message === messages.at(-1) && options.onStreamMessage) options.onStreamMessage({ ...message });
+      else emitMessages();
     }
     if (event.type === 'complete') {
       const message = assistantMessage();
@@ -1271,7 +1318,7 @@ export function mountConversation(options) {
     let originalStart = null;
 
     while (true) {
-      const articles = messages.slice(start, start + MESSAGES_PER_PAGE).map(renderMessage);
+      const articles = messages.slice(start, start + MESSAGES_PER_PAGE).map(message => renderMessage(message));
       list.replaceChildren(...articles);
       restoreMessageViewState(saved);
       scroll.scrollTop = 0;
@@ -1371,15 +1418,18 @@ export function mountConversation(options) {
   resizeObserver?.observe(scroll);
   resizeObserver?.observe(input);
 
-  render({ forceBottom: true });
-  if (options.initialScroll !== 'bottom') {
-    scroll.scrollTop = 0;
-    followLatest = isNearBottom();
-    jumpButton.hidden = !messages.length || followLatest;
+  // A workspace immediately restores messages, draft geometry and the saved viewport together.
+  if (!options.deferInitialRender) {
+    render({ forceBottom: true });
+    if (options.initialScroll !== 'bottom') {
+      scroll.scrollTop = 0;
+      followLatest = isNearBottom();
+      jumpButton.hidden = !messages.length || followLatest;
+    }
+    autosize();
+    rememberViewport();
+    updateControls(CONVERSATION_STATES.IDLE);
   }
-  autosize();
-  rememberViewport();
-  updateControls(CONVERSATION_STATES.IDLE);
 
   return {
     controller,

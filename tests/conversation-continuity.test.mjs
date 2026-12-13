@@ -2049,6 +2049,81 @@ test('stream source changes clear their own successful copy announcement immedia
   });
 });
 
+test('live trace follows visible text and tool events without rebuilding settled Markdown', async () => {
+  const clock = frameClock();
+  let active;
+  const app = harness([], { documentView: clock.documentView, requireModel: true,
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: '检查项目' }); await flushLive();
+  const running = () => app.list.querySelector('.run-trace').querySelectorAll('.run-trace__step')
+    .filter(step => step.dataset.phase === 'running').map(step => step.textContent);
+  const doc = app.list.ownerDocument;
+  const create = doc.createElement;
+  let headings = 0;
+  doc.createElement = tag => { if (tag === 'h3') headings++; return create(tag); };
+  assert.deepEqual(running(), ['等待模型回复']);
+  const waiting = app.status.textContent;
+  active.onDelta('  ', { textId: 'a' }); clock.draw();
+  assert.equal(app.status.textContent, waiting);
+  assert.deepEqual(running(), ['等待模型回复']);
+  active.onDelta('### 已有内容\n\n正文', { textId: 'a' }); clock.draw();
+  assert.deepEqual(running(), ['正在撰写回答']);
+  assert.match(app.status.textContent, /正在撰写回答/);
+  assert.equal(headings, 1);
+  const heading = app.list.querySelector('h3');
+  const selected = heading.querySelector('span');
+  selected.nodeValue = '已有内容';
+  const selections = [];
+  doc.getSelection = () => ({ rangeCount: 1, isCollapsed: false, anchorNode: selected, anchorOffset: 3,
+    focusNode: selected, focusOffset: 1, setBaseAndExtent(...args) { selections.push(args); } });
+  const tool = (type, extra = {}) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: 'one', ...extra });
+  tool('tool-input-start');
+  tool('tool-input-available', { input: { kind: 'check', query: '' } });
+  assert.deepEqual(running(), ['检查当前项目 · 执行中']);
+  assert.doesNotMatch(app.list.querySelector('.run-trace__label').textContent, /生成中/);
+  assert.match(app.status.textContent, /项目工具/);
+  tool('tool-output-error', { errorText: '本次工具未完成' });
+  assert.deepEqual(running(), ['等待模型继续回复']);
+  assert.match(app.status.textContent, /等待模型继续回复/);
+  assert.equal(headings, 1);
+  assert.equal(app.list.querySelector('h3'), heading);
+  assert.deepEqual(selections.at(-1), [selected, 3, selected, 1]);
+  selections.length = 0;
+  active.onDelta('继续说明', { textId: 'a' }); clock.draw();
+  assert.deepEqual(running(), ['正在撰写回答']);
+  active.onDelta('尾句', { textId: 'b' });
+  app.view.stop();
+  assert.deepEqual(running(), []);
+  assert.deepEqual(selections.at(-1), [selected, 3, selected, 1]);
+  assert.match(app.list.textContent, /尾句/);
+  assert.equal(app.list.querySelector('h3'), heading);
+  assert.equal(headings, 1);
+  app.view.destroy();
+});
+
+test('tool follow-up is announced while the reader stays on a previous page', async () => {
+  const clock = frameClock();
+  let active;
+  const app = harness(longConversation(), { documentView: clock.documentView, requireModel: true,
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: '检查项目' }); await flushLive();
+  active.onDelta('开始检查'); clock.draw();
+  active.onToolEvent({ type: 'tool-input-start', toolName: 'project_read', toolCallId: 'one' });
+  active.onToolEvent({ type: 'tool-input-available', toolCallId: 'one', toolName: 'project_read', input: { kind: 'check', query: '' } });
+  active.onToolEvent({ type: 'tool-output-error', toolCallId: 'one', errorText: '工具未完成' });
+  assert.match(app.status.textContent, /等待模型继续回复/);
+  app.view.focusMessage('message-1');
+  active.onDelta('继续说明'); clock.draw();
+  assert.equal(app.list.querySelector('.run-trace'), null);
+  assert.match(app.status.textContent, /正在撰写回答/);
+  app.jumpButton.dispatch('click');
+  assert.match(app.list.querySelector('.run-trace').textContent, /正在撰写回答/);
+  app.view.stop();
+  app.view.destroy();
+});
+
 test('project agent preserves ordered multi-tool facts and text, opens local artifact, and stops only pending tools', async () => {
   const clock = frameClock();
   let active;

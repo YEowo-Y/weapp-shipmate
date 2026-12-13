@@ -71,7 +71,8 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
         const drawer = document.querySelector<HTMLDetailsElement>('#desktop-navigation');
         if (drawer?.open && window.matchMedia('(max-width: 640px)').matches) drawer.open = false;
       },
-      onSessionChange(session) {
+      onSessionChange(session, textOnly) {
+        if (textOnly) return;
         context.select(session);
         activeProjectId = session.projectId ?? null; selectionRevision++;
         agentTools.select(session);
@@ -79,7 +80,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
         node('#session-empty').hidden = session.messages.length > 0;
       },
       onEvent(event) {
-        node('#session-empty').hidden = true;
+        if (event.type === 'run-start') node('#session-empty').hidden = true;
         if (event.type === 'agent-tool' && event.toolEvent?.type === 'tool-output-available') resultsPending = true;
       },
     });
