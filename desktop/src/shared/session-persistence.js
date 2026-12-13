@@ -14,6 +14,7 @@
 export function createSessionPersistence({ store, revision = 0, getSnapshot, onStatus = () => {} }) {
   let generation = 0;
   let flushThrough = 0;
+  let requiredThrough = 0;
   let committed = 0;
   let conditional = false;
   /** @type {SaveStatus['state']} */
@@ -38,7 +39,9 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
     // An earlier transaction may finish before the next text frame. Only start
     // a new snapshot if that frame or a non-deferred edit has requested it.
     while (!disposed && committed < flushThrough && state !== 'error') {
-      // The live snapshot can include newer text whose viewport has not painted yet.
+      // If another delta superseded a queued paint, capture the latest text and
+      // viewport together. An explicit flush or ordinary edit must still proceed.
+      if (flushThrough < generation && requiredThrough <= committed) break;
       const writing = flushThrough;
       const ifChanged = conditional;
       conditional = false;
@@ -66,8 +69,9 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
     return getState();
   }
 
-  function flush() {
+  function flush({ frame = false } = {}) {
     flushThrough = generation;
+    if (!frame) requiredThrough = generation;
     if (active) return active;
     if (disposed || !hasUnsavedChanges() || state === 'error') return Promise.resolve(getState());
     active = Promise.resolve().then(drain);
