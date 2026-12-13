@@ -10,9 +10,9 @@ let ts;
 try { ts = requireDesktop('typescript'); } catch { /* Desktop dependencies are optional for CLI users. */ }
 const desktopTest = (name, fn) => test(name, { skip: !ts && 'Run npm install in desktop to test desktop sessions' }, fn);
 
-function harness({ fail = false, invoke = async () => { throw Error('missing artifact'); }, prepare } = {}) {
+function harness({ fail = false, failModels = false, invoke = async () => { throw Error('missing artifact'); }, prepare } = {}) {
   const nodes = new Map();
-  for (const id of ['sessionHost', 'desktopComposer', 'desktopScroll', 'desktopMessages', 'desktopConversationStatus', 'desktopJump', 'session-title', 'session-empty', 'desktop-model-settings']) nodes.set('#' + id, { textContent: '', hidden: false });
+  for (const id of ['sessionHost', 'desktopSaveStatus', 'desktopComposer', 'desktopScroll', 'desktopMessages', 'desktopConversationStatus', 'desktopJump', 'session-title', 'session-empty', 'desktop-model-settings']) nodes.set('#' + id, { textContent: '', hidden: false });
   const doc = { querySelector: key => nodes.get(key), createElement: () => ({}) };
   const hiddenActions = [{ remove() { this.removed = true; } }, { remove() { this.removed = true; } }];
   const permission = { textContent: '' };
@@ -24,7 +24,7 @@ function harness({ fail = false, invoke = async () => { throw Error('missing art
     observe() { this.active = true; }
     disconnect() { this.active = false; }
   }
-  let options, modelOptions, sendKey = 'enter';
+  let options, modelOptions, sendKey = 'enter', destroyed = false;
   const modelOpens = [], preferenceRefreshes = [], listeners = new Map();
   const win = {
     addEventListener(type, listener) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(listener); },
@@ -37,10 +37,10 @@ function harness({ fail = false, invoke = async () => { throw Error('missing art
     mountAgentTools: () => ({ ...grants, destroy: grants.clear }),
     mountChatContext: () => ({ ...chatContext, ...(prepare ? { prepare } : {}), destroy: chatContext.clear }),
     window: win, readSendKey: () => sendKey, SHORTCUTS_EVENT: 'shipmate-shortcuts-change', desktopModelFetch() {},
-    streamChat(request) { requests.push(request); }, mountModelConnections: value => { modelOptions = value; return { open(anchor) { modelOpens.push(anchor); }, destroy() {} }; }, document: doc,
-    mountComposer: () => composer, mountSessionWorkspace: async value => { options = value; if (fail) throw Error('failed'); return { destroy() {}, conversation: { refreshPreferences: () => preferenceRefreshes.push(options.conversationOptions.getSendShortcut()), getMessages: () => records.map(record => ({ text: record.text, record: { kind: 'report', label: record.label } })), appendRecord: record => { records.push(record); return { ok: true }; } } }; } };
+    streamChat(request) { requests.push(request); }, mountModelConnections: value => { if (failModels) throw Error('picker failed'); modelOptions = value; return { open(anchor) { modelOpens.push(anchor); }, destroy() {} }; }, document: doc,
+    mountComposer: () => composer, mountSessionWorkspace: async value => { options = value; if (fail) throw Error('failed'); return { destroy() { destroyed = true; }, conversation: { refreshPreferences: () => preferenceRefreshes.push(options.conversationOptions.getSendShortcut()), getMessages: () => records.map(record => ({ text: record.text, record: { kind: 'report', label: record.label } })), appendRecord: record => { records.push(record); return { ok: true }; } } }; } };
   vm.runInNewContext(script, context);
-  return { mount: callbacks => context.mountDesktopSessions(callbacks), nodes, records, hiddenActions, permission, grants, chatContext, requests,
+  return { mount: callbacks => context.mountDesktopSessions(callbacks), workspaceDestroyed: () => destroyed, nodes, records, hiddenActions, permission, grants, chatContext, requests,
     setBusy(value) { composer.sendButton.dataset.mode = value ? 'stop' : 'send'; for (const observer of observers) if (observer.active) observer.callback(); },
     getOptions: () => options, getModelOptions: () => modelOptions, modelOpens, composer, win, preferenceRefreshes,
     setSendKey(value) { sendKey = value; }, listenerCount: type => listeners.get(type)?.size || 0 };
@@ -98,10 +98,35 @@ desktopTest('desktop sessions require real models while retaining shared workspa
   assert.match(app.records[0].label, /代码预检/);
 });
 
+desktopTest('the composer footer uses the live workspace status and avoids a static save claim', async () => {
+  const html = readFileSync(new URL('../desktop/index.html', import.meta.url), 'utf8');
+  const note = html.match(/<p class="desktop-storage-note">(.+?)<\/p>/)?.[1] ?? '';
+  assert.match(note, /id="desktopSaveStatus"/);
+  assert.doesNotMatch(note, /会话保存在此设备/);
+  assert.match(note, /不会替你提审或发布/);
+  const app = harness();
+  await app.mount();
+  assert.equal(app.getOptions().storageStatus, app.nodes.get('#desktopSaveStatus'));
+});
+
 desktopTest('desktop workspace startup failure is visible and does not fabricate a session', async () => {
   const app = harness({ fail: true });
   assert.equal(await app.mount(), null);
+  assert.equal(app.nodes.get('#desktopSaveStatus').textContent, '会话不可用');
   assert.match(app.nodes.get('#desktopConversationStatus').textContent, /会话.*失败/);
+});
+
+desktopTest('a failed model picker releases the mounted workspace and restores project navigation', async () => {
+  const app = harness({ failModels: true });
+  const nav = {}, restored = [];
+  app.nodes.set('#desktop-project-navigation', nav);
+  app.nodes.get('#sessionHost').before = element => restored.push(element);
+  assert.equal(await app.mount(), null);
+  assert.equal(app.workspaceDestroyed(), true);
+  assert.deepEqual(restored, [nav]);
+  assert.equal(app.nodes.get('#desktopSaveStatus').textContent, '会话不可用');
+  assert.equal(app.composer.input.disabled, true);
+  assert.equal(app.composer.sendButton.disabled, true);
 });
 
 desktopTest('result handoff deduplicates against the current conversation and refuses oversized records', async () => {
