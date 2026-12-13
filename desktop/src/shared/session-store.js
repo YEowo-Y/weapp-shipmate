@@ -293,6 +293,24 @@ function storageError(error) {
   return failure(details?.name === 'QuotaExceededError' ? 'quota' : details?.name === 'VersionError' ? 'version' : 'unavailable');
 }
 
+// Compare the raw record, including unknown keys that a normal save would remove.
+// Avoid allocating serialized copies of both histories inside the transaction.
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
+function sameStoredValue(a, b, depth = 0) {
+  if (Object.is(a, b)) return true;
+  // Allow the full nested guide signal in a message tool result.
+  if (depth > 16) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+  } else if (!record(a) || !record(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key) || !sameStoredValue(Reflect.get(a, key), Reflect.get(b, key), depth + 1)) return false;
+  }
+  return true;
+}
+
 /** @param {{ indexedDB?: IDBFactory | null; databaseName?: string; workspace?: string }} [options] */
 export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseName = 'shipmate-chat-history', workspace = 'my-miniprogram' } = {}) {
   id(workspace); id(databaseName);
@@ -355,14 +373,16 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
    * @overload
    * @param {SessionSnapshot} snapshot
    * @param {number} expectedRevision
+   * @param {boolean} ifChanged
    * @returns {Promise<{ revision: number }>}
    */
   /**
    * @param {SessionSnapshot | null} snapshot
    * @param {number} [expectedRevision]
+   * @param {boolean} [ifChanged]
    * @returns {Promise<SessionLoadResult | { revision: number }>}
    */
-  async function transact(snapshot, expectedRevision) {
+  async function transact(snapshot, expectedRevision, ifChanged = false) {
     const db = await open();
     if (closed) throw closedError;
     return new Promise((resolve, reject) => {
@@ -404,8 +424,12 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
             else {
               if (revision !== expectedRevision) throw failure('conflict', '其他页面已保存更新，当前内容未覆盖历史记录。');
               if (!Number.isSafeInteger(revision + 1)) throw failure('limit');
-              store.put({ revision: revision + 1, snapshot }, workspace);
-              result = { revision: revision + 1 };
+              if (ifChanged && sameStoredValue({ revision, snapshot }, current)) {
+                result = { revision };
+              } else {
+                store.put({ revision: revision + 1, snapshot }, workspace);
+                result = { revision: revision + 1 };
+              }
             }
           } catch (error) { problem = storageError(error); tx.abort(); }
         };
@@ -415,8 +439,11 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
   }
   return {
     load: () => transact(null),
-    /** @param {unknown} snapshot @param {number} expectedRevision */
-    async save(snapshot, expectedRevision) { integer(expectedRevision); const normalized = normalizeSessionSnapshot(snapshot); return transact(normalized, expectedRevision); },
+    /** @param {unknown} snapshot @param {number} expectedRevision @param {{ ifChanged?: boolean }} [options] */
+    async save(snapshot, expectedRevision, { ifChanged = false } = {}) {
+      integer(expectedRevision);
+      return transact(normalizeSessionSnapshot(snapshot), expectedRevision, ifChanged);
+    },
     close,
   };
 }
