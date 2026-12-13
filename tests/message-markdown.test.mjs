@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { updateMessageText } from '../desktop/design-previews/components/message.js';
-import { messageSearchText } from '../desktop/design-previews/components/message-markdown.js';
+import MarkdownIt from '../desktop/src/shared/components/vendor/markdown-it/markdown-it.esm.min.mjs';
+import { messageSearchText, renderMessageText } from '../desktop/design-previews/components/message-markdown.js';
+import { requireDesktop } from './helpers/react-desktop.mjs';
 import { createPreviewDocument } from './helpers/preview-dom.mjs';
 
 const descendants = node => [node, ...node.children.flatMap(descendants)];
@@ -98,6 +100,71 @@ test('stable blocks avoid descendant reads while later reference definitions sti
     assert.equal(node.children[0], stable);
     assert.equal(reads, 0);
     assert.equal(descendants(node.children[1]).find(item => item.tag === 'a').attributes.href, url);
+  }
+});
+
+test('streaming reuses unchanged inlines for one frame and invalidates them around references', t => {
+  const node = host(), stream = { entries: [] };
+  const inline = t.mock.method(MarkdownIt.prototype, 'parseInline');
+  const lead = '**固定** [链接][ref]\n\n';
+  const draw = source => renderMessageText(node, source, { stream });
+  draw(lead + '回答');
+  draw(lead + '回答中');
+  assert.deepEqual(inline.mock.calls.map(call => call.arguments[0]), ['**固定** [链接][ref]', '回答', '回答中']);
+  for (const url of ['https://example.org/a', 'https://example.org/b']) {
+    draw(lead + '[ref]: ' + url);
+    const calls = inline.mock.callCount();
+    draw(lead + '[ref]: ' + url + '\n\n下一段');
+    assert.equal(inline.mock.callCount(), calls + 1);
+    assert.equal(descendants(node).find(item => item.tag === 'a').attributes.href, url);
+  }
+  draw(lead + '[ref]: javascript:alert(1)');
+  assert.equal(descendants(node).some(item => item.tag === 'a'), false);
+  draw(lead + '完成');
+  assert.equal(descendants(node).some(item => item.tag === 'a'), false);
+  draw('');
+  assert.equal(stream.entries.length, 0);
+  assert.equal(stream.references, undefined);
+});
+
+test('backwards selection in a stable prefix survives growth and a Markdown suffix becoming a link or emphasis', t => {
+  const { JSDOM } = requireDesktop('jsdom');
+  const { window } = new JSDOM('<main></main>');
+  t.after(() => window.close());
+  const node = window.document.querySelector('main'), selection = window.getSelection();
+  const stream = { entries: [] };
+  for (const [before, delta] of [
+    ['前面文字', '继续'],
+    ['前面文字 [参考][ref]', '\n\n[ref]: https://example.org/'],
+    ['前面文字 **重点', '**'],
+    ['~~~js\n前面文字', '继续\n~~~'],
+  ]) {
+    renderMessageText(node, before, { stream });
+    const text = node.querySelector('code, p > span').firstChild;
+    selection.setBaseAndExtent(text, 3, text, 1);
+    renderMessageText(node, before + delta, { stream });
+    assert.equal(selection.toString(), '面文', before);
+    assert.equal(selection.anchorNode, text);
+    assert.equal(selection.focusNode, text);
+    assert.deepEqual([selection.anchorOffset, selection.focusOffset], [3, 1]);
+  }
+});
+
+test('stream frames agree with one-shot Markdown through rewrites, nested blocks and late references', () => {
+  const node = host(), stream = { entries: [] };
+  const snapshot = item => ({ tag: item.tag, attrs: item.attributes, text: item.textContent, children: item.children.map(snapshot) });
+  const samples = [
+    '> - **列表** [链接][ref]\r\n> - _下一行_\n\n[ref]: https://example.org/guide "说明"\n',
+    '| a\\|b | &amp; |\n|---|---:|\n| ![图](data:,x) | 文字\u0000 |\n\n~~~js\n<x>\n~~~',
+    '[链接][ref]\n\n[ref]: /local\n\n# [链接][ref]\n\n    code\n\n**列表** [链接][ref]',
+  ];
+  for (const source of samples) {
+    for (let i = 1; i <= source.length; i++) {
+      const prefix = source.slice(0, i), fresh = host();
+      renderMessageText(node, prefix, { stream });
+      renderMessageText(fresh, prefix);
+      assert.deepEqual(snapshot(node), snapshot(fresh), JSON.stringify(prefix));
+    }
   }
 });
 

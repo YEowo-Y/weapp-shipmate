@@ -29,6 +29,34 @@ test('a conditional save cannot weaken a pending edit, retry or explicit snapsho
   assert.deepEqual(calls, [[3, true], [3, false], [4, false], [5, true], [5, false], [6, false]]);
 });
 
+test('a restored viewport stays conditional behind a write, while edits and failed writes still require a save', async () => {
+  for (const failFirst of [false, true]) {
+    const first = deferred(), calls = [];
+    const queue = createSessionPersistence({ getSnapshot: () => ({}), store: {
+      async save(value, revision, { ifChanged }) {
+        calls.push([revision, ifChanged]);
+        if (calls.length === 1) await first.promise;
+        return { revision: ifChanged ? revision : revision + 1 };
+      },
+    } });
+    queue.schedule();
+    await tick();
+    queue.schedule({ ifChanged: true });
+    queue.schedule({ ifChanged: true });
+    if (failFirst) first.reject(Object.assign(new Error('quota'), { code: 'quota' }));
+    else first.resolve();
+    const state = await queue.flush();
+    assert.equal(state.state, failFirst ? 'error' : 'saved');
+    if (failFirst) await queue.retry();
+    assert.deepEqual(calls, failFirst ? [[0, false], [0, false]] : [[0, false], [1, true]]);
+    queue.schedule({ ifChanged: true });
+    queue.schedule();
+    queue.schedule({ ifChanged: true });
+    assert.equal((await queue.flush()).revision, 2);
+    assert.deepEqual(calls.at(-1), [1, false]);
+  }
+});
+
 test('a deferred frame is dirty immediately and respects revision conflicts before paint', async () => {
   const writes = [];
   let text = 'first';

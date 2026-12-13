@@ -14,6 +14,7 @@ export interface MarkdownToken {
 export default class MarkdownIt {
   constructor(presetName?: string | Record<string, unknown>, options?: Record<string, unknown>);
   parse(src: string, env?: Record<string, unknown>): MarkdownToken[];
+  parseInline(src: string, env?: Record<string, unknown>): MarkdownToken[];
   disable(names: string | string[], ignoreInvalid?: boolean): this;
   enable(names: string | string[], ignoreInvalid?: boolean): this;
 }

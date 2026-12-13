@@ -16,7 +16,7 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
   let flushThrough = 0;
   let requiredThrough = 0;
   let committed = 0;
-  let conditional = false;
+  let lastRequiredWrite = 0;
   /** @type {SaveStatus['state']} */
   let state = 'saved';
   /** @type {string | undefined} */
@@ -43,8 +43,7 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
       // viewport together. An explicit flush or ordinary edit must still proceed.
       if (flushThrough < generation && requiredThrough <= committed) break;
       const writing = flushThrough;
-      const ifChanged = conditional;
-      conditional = false;
+      const ifChanged = lastRequiredWrite <= committed;
       let phase = 'snapshot-failed';
       try {
         const snapshot = getSnapshot();
@@ -57,6 +56,7 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
         publish();
       } catch (error) {
         if (!disposed) {
+          lastRequiredWrite = generation;
           state = 'error';
           const caughtCode = /** @type {{ code?: unknown } | null | undefined} */ (error)?.code;
           code = typeof caughtCode === 'string' && caughtCode ? caughtCode : phase;
@@ -80,9 +80,10 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
 
   function schedule({ ifChanged = false, defer = false } = {}) {
     if (disposed) return;
-    // Never coalesce a required write into a conditional one.
-    conditional = ifChanged && state === 'saved' && !hasUnsavedChanges();
     generation++;
+    // A restore scroll can arrive during a save. Once that save succeeds,
+    // only later edits need a new revision. Retries always write in full.
+    if (!ifChanged || state === 'error' || snapshotPending) lastRequiredWrite = generation;
     if (state !== 'error') state = 'saving';
     publish();
     // Report dirty immediately. A visible text frame may supply the flush after layout.

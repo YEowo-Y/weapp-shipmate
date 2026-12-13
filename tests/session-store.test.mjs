@@ -351,6 +351,20 @@ test('long text that fits the three-byte bound avoids encoding while controls an
   }
 });
 
+test('refining the string bound avoids serialization and still counts late escapes in other sessions', t => {
+  const value = snapshot();
+  const body = '问答'.repeat(40000);
+  value.sessions[0].messages[0].text = body;
+  value.sessions.push({ id: 'second', title: '其他', draft: '', references: [], pendingScenario: 'normal', messages: [] });
+  const stringify = t.mock.method(JSON, 'stringify');
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: body.length * 3 + 4096 }), value);
+  assert.equal(stringify.mock.calls.some(({ arguments: [item] }) => item && typeof item === 'object'), false);
+  value.sessions[1].draft = '\u0000\ud800'.repeat(2000);
+  const size = Buffer.byteLength(JSON.stringify(value));
+  assert.throws(() => normalizeSessionSnapshot(value, { maxBytes: size - 1 }), code('limit'));
+  assert.deepEqual(normalizeSessionSnapshot(value, { maxBytes: size }), value);
+});
+
 test('near the limit the exact JSON bytes decide even for escaped and nested message history', () => {
   const value = snapshot();
   value.sessions.push({ id: 'second', title: '\ud800', draft: '🚢', messages: [] });
