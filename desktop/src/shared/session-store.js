@@ -171,6 +171,31 @@ function sessionSchema(exporting) {
   return session;
 }
 
+// Only used on normalized data. Count one separator per entry, including the last.
+// A JSON escape needs at most six ASCII bytes per UTF-16 unit, including lone surrogates.
+/** @param {unknown} value @param {number} remaining @param {number} [depth] @returns {number} */
+function jsonByteUpperBound(value, remaining, depth = 0) {
+  if (typeof value === 'string') return 2 + 6 * value.length;
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value).length;
+  // Deep or custom values fall back to the exact, bounded encoder.
+  if (depth >= 12 || typeof value !== 'object' || 'toJSON' in value) return Infinity;
+  let bytes = 2;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      bytes += 1 + jsonByteUpperBound(value[i], remaining - bytes, depth + 1);
+      if (bytes > remaining) return Infinity;
+    }
+  } else {
+    if (!record(value)) return Infinity;
+    for (const key of Object.keys(value)) {
+      // Quotes around the key, colon, comma and the value.
+      bytes += 4 + 6 * key.length + jsonByteUpperBound(value[key], remaining - bytes, depth + 1);
+      if (bytes > remaining) return Infinity;
+    }
+  }
+  return bytes;
+}
+
 /**
  * @param {unknown} snapshot
  * @param {{ restore?: boolean; maxBytes?: number; mode?: 'storage' | 'export' }} [options]
@@ -229,10 +254,13 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     scopes.add(reference.projectId);
   }
   if (maxBytes !== Infinity) {
-    // Count the envelope (including []) and the commas between sessions exactly once.
+    // Avoid materializing message histories when even their worst-case encoding fits.
+    if (messageIds.size && jsonByteUpperBound(output, maxBytes) <= maxBytes) return output;
+    // Splitting a custom array would bypass its JSON conversion.
+    const split = output.sessions.length > 1 && !('toJSON' in output.sessions);
     const encoder = new TextEncoder();
-    const parts = output.sessions.length === 1 ? [output] : [{ ...output, sessions: [] }, ...output.sessions];
-    let bytes = output.sessions.length - 1;
+    const parts = split ? [{ ...output, sessions: [] }, ...output.sessions] : [output];
+    let bytes = split ? output.sessions.length - 1 : 0;
     let buffer;
     for (const part of parts) {
       const json = JSON.stringify(part);
