@@ -5,7 +5,11 @@ import MarkdownIt from './vendor/markdown-it/markdown-it.esm.min.mjs';
 /** @typedef {{ tag: string; children: MessageNode[]; attrs: Record<string, string>; text?: string }} MessageNode */
 /** @typedef {{ messageId: string; partIndex: string; copyCode: boolean }} RenderContext */
 
-const markdown = new MarkdownIt({ html: false, breaks: true, linkify: false, typographer: false });
+/** @typedef {{ entries: { source: string; nodes: MessageNode[] }[]; references?: string }} InlineCache */
+const options = { html: false, breaks: true, linkify: false, typographer: false };
+const markdown = new MarkdownIt(options);
+/** @type {MarkdownIt | undefined} */
+let blocks;
 const allowedTags = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'strong', 'em', 's', 'table', 'thead', 'tbody', 'tr', 'th', 'td']);
 /** @type {WeakMap<Element, MessageNode>} */
 const rendered = new WeakMap();
@@ -20,6 +24,11 @@ const block = (tag, children = [], attrs = {}, text) => ({ tag, children, attrs,
 /** @param {string} value */
 const text = value => block('span', [], {}, value);
 
+// V8 slices can retain their entire input. Give each retained stream block
+// its own backing string so older frames can be collected in WebView2.
+/** @param {string} value */
+const streamContent = value => (' ' + value).slice(1);
+
 /** @param {string | null} value */
 function safeHref(value) {
   if (!value || !/^https?:\/\//i.test(value)) return null;
@@ -33,8 +42,13 @@ function linkAttrs(value) {
   const href = safeHref(value);
   return href ? { href, target: '_blank', rel: 'noopener noreferrer' } : null;
 }
-/** @param {MarkdownToken[]} tokens @param {RenderContext} context */
-function tokenTree(tokens, context, path = '') {
+/**
+ * @param {MarkdownToken[]} tokens
+ * @param {RenderContext} context
+ * @param {string} [path]
+ * @param {(token: MarkdownToken, path: string) => MessageNode[]} [inline]
+ */
+function tokenTree(tokens, context, path = '', inline) {
   /** @type {MessageNode[]} */
   const root = [];
   const stack = [root];
@@ -44,15 +58,20 @@ function tokenTree(tokens, context, path = '') {
     const key = `${context.partIndex}:${path}${index}`;
     const children = stack[stack.length - 1];
     if (token.nesting === -1) { if (stack.length > 1) stack.pop(); return; }
-    if (token.type === 'inline') { children.push(...tokenTree(token.children || [], context, `${path}${index}.`)); return; }
+    if (token.type === 'inline') {
+      const nested = `${path}${index}.`;
+      children.push(...(inline ? inline(token, nested) : tokenTree(token.children || [], context, nested)));
+      return;
+    }
     if (token.type === 'fence' || token.type === 'code_block') {
-      const language = token.info.trim().split(/\s+/)[0] || '纯文本';
+      const info = token.info.trim().split(/\s+/)[0];
+      const language = (inline ? streamContent(info) : info) || '纯文本';
       children.push(block('div', [
         block('div', [text(language), ...(context.copyCode ? [block('button', [], {
           type: 'button', 'data-action': 'copy-code', 'data-message-id': context.messageId,
           'data-block-key': key, 'aria-label': '复制代码',
         }, '复制代码')] : [])], { class: 'markdown-code__header' }),
-        block('pre', [block('code', [], {}, token.content)], {
+        block('pre', [block('code', [], {}, inline ? streamContent(token.content) : token.content)], {
           tabindex: '0', role: 'region', 'aria-label': `${language} 代码`, 'data-reading-key': key,
         }),
       ], { class: 'markdown-code' }));
@@ -132,7 +151,17 @@ function reconcile(host, descriptors, topLevel = false) {
     if ((/** @type {Element & { dataset?: DOMStringMap }} */ (node)).dataset?.copyState && next.tag === 'button') {
       // Clipboard state belongs to the interaction controller.
     } else if (next.text !== undefined) {
-      if (node.textContent !== next.text) node.textContent = next.text;
+      const current = node.textContent;
+      if (current !== next.text) {
+        // Keep selections in a stable prefix, including when the suffix
+        // becomes its own emphasis or link node as Markdown is completed.
+        const child = /** @type {Text | null} */ (node.firstChild);
+        if (child?.nodeType === 3 && !child.nextSibling && current &&
+            (next.text.startsWith(current) || current.startsWith(next.text))) {
+          const offset = Math.min(current.length, next.text.length);
+          child.replaceData(offset, current.length - offset, next.text.slice(offset));
+        } else node.textContent = next.text;
+      }
     } else {
       if (previous?.text !== undefined) node.textContent = '';
       reconcile(node, next.children);
@@ -164,14 +193,49 @@ export function messageSearchText(value, role = 'assistant') {
   return result;
 }
 
-/** @param {HTMLElement} host @param {unknown} value */
-export function renderMessageText(host, value, { copyCode = true } = {}) {
+// Parse all blocks on every frame. A later definition can change any earlier
+// link or image, so compare markdown-it's full label -> { title, href } table.
+/** @param {string} source @param {RenderContext} context @param {InlineCache} stream */
+function streamTree(source, context, stream) {
+  blocks ??= new MarkdownIt(options).disable('inline');
+  /** @type {Record<string, unknown>} */
+  const env = {};
+  const tokens = blocks.parse(source, env);
+  const references = env.references ? JSON.stringify(env.references) : undefined;
+  const { entries } = stream;
+  if (stream.references !== references) {
+    entries.length = 0;
+    stream.references = references;
+  }
+  let index = 0;
+  const tree = tokenTree(tokens, context, '', (token, path) => {
+    const entry = entries[index];
+    if (entry?.source === token.content) {
+      index++;
+      return entry.nodes;
+    }
+    const sourceText = streamContent(token.content);
+    const children = markdown.parseInline(sourceText, env)[0].children || [];
+    const nodes = tokenTree(children, context, path);
+    entries[index++] = { source: sourceText, nodes };
+    return nodes;
+  });
+  entries.length = index;
+  return tree;
+}
+
+/**
+ * @param {HTMLElement} host
+ * @param {unknown} value
+ * @param {{ copyCode?: boolean; stream?: InlineCache }} [options]
+ */
+export function renderMessageText(host, value, { copyCode = true, stream } = {}) {
   const source = String(value || '').replace(/\r\n?/g, '\n');
   const context = { messageId: host.dataset?.messageId || '', partIndex: host.dataset?.partIndex || '0', copyCode };
   const literal = host.dataset?.role === 'user';
   const normalized = literal ? source.replace(/\n+$/, '') : source;
   const tree = literal
     ? (normalized ? normalized.split(/\n{2,}/).map(value => block('p', [], {}, value)) : [])
-    : tokenTree(markdown.parse(normalized, {}), context);
+    : stream ? streamTree(normalized, context, stream) : tokenTree(markdown.parse(normalized, {}), context);
   reconcile(host, tree, true);
 }
