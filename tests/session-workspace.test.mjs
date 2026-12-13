@@ -29,7 +29,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   doc.createTextNode = text => Object.assign(node(doc, '#text'), { textContent: text });
   doc.createElementNS = (_namespace, tag) => node(doc, tag);
   Object.assign(doc, node(doc)); doc.body = node(doc);
-  const win = node(doc); win.location = { reload() { win.reloaded = true; } }; doc.defaultView = win;
+  const win = node(doc); win.performance = { now: () => 0 }; win.location = { reload() { win.reloaded = true; } }; doc.defaultView = win;
   const host = node(doc), input = node(doc), scroll = node(doc), writes = [], lifecycle = [], hooks = [], dataDialogs = [], dataPanels = [];
   const restoredViews = [];
   let revision = 3;
@@ -68,7 +68,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
   const args = { host, input, layout, storageStatus, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
     onSessionChange(session) { lifecycle.push(session.id); onSessionChange?.(session, scroll); } };
   const mounting = context.mountSessionWorkspace(args);
-  return { mounting, context, host, doc, win, args, hooks, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
+  return { mounting, context, host, doc, win, args, hooks, store, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
 }
 const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const find = (root, action) => [root, ...root.children.flatMap(child => flatten(child))].find(item => item.dataset.action === action);
@@ -163,6 +163,178 @@ test('visible stream frames group writes while close, completion and hidden tabs
   assert.equal(app.writes.length, completed);
   workspace.destroy();
 });
+
+// Controllable frame clock. A test decides when an outstanding save may run.
+async function streamingWorkspace() {
+  const app = harness();
+  const workspace = await app.mounting, hook = app.hooks[0];
+  const message = { id: 'a', role: 'assistant', text: '', status: 'streaming' };
+  workspace.conversation.replaceMessages([message]);
+  await tick();
+  app.writes.length = 0;
+  app.doc.visibilityState = 'visible';
+  let now = 0, seq = 0;
+  const timers = new Map();
+  app.win.performance = { now: () => now };
+  app.win.setTimeout = (fn, delay) => { timers.set(++seq, { fn, due: now + delay }); return seq; };
+  app.win.clearTimeout = id => timers.delete(id);
+  const advance = async ms => {
+    now += ms;
+    for (const [id, timer] of timers) {
+      if (timer.due <= now) { timers.delete(id); timer.fn(); }
+    }
+    await tick();
+  };
+  function chunk(text) {
+    message.text = text;
+    hook.onStreamMessage({ ...message }, true);
+  }
+  async function paint(text, top) {
+    chunk(text);
+    workspace.conversation.restoreViewState({ followLatest: true, scrollTop: top });
+    hook.onStreamFrame();
+    await tick();
+    app.args.scroll.fire('scroll');
+    await tick();
+  }
+  const saved = () => app.writes.map(x => x.sessions[0].messages[0].text);
+  return { app, workspace, hook, message, timers, advance, chunk, paint, saved };
+}
+
+test('dense visible frames save the first reply immediately, then the latest text and viewport on a fixed deadline', async () => {
+  const { app, workspace, paint, saved, timers, advance } = await streamingWorkspace();
+  await paint('一', 10);
+  assert.deepEqual(saved(), ['一']);
+  for (let n = 2; n <= 5; n++) {
+    await advance(16);
+    await paint('一'.repeat(n), 10 * n);
+    assert.equal(workspace.getCurrentSession().messages[0].text.length, n);
+    assert.deepEqual(saved(), ['一']);
+    assert.equal(timers.size, 1);
+  }
+  await advance(2);
+  assert.deepEqual(saved(), ['一', '一一一一一']);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 50);
+  await advance(150);
+  await paint('下一段', 80);
+  assert.equal(saved().at(-1), '下一段');
+  assert.equal(timers.size, 0);
+  workspace.destroy();
+});
+
+test('a cancelled timer cannot release a different frame or a new session', async () => {
+  const { app, workspace, paint, timers, advance, chunk, saved } = await streamingWorkspace();
+  await paint('第一帧', 10);
+  await advance(10);
+  await paint('待合并', 20);
+  const stale = [...timers.values()][0].fn;
+  chunk('新片段');
+  stale();
+  await tick();
+  assert.deepEqual(saved(), ['第一帧']);
+  await paint('下一帧', 30);
+  stale();
+  await tick();
+  assert.deepEqual(saved(), ['第一帧']);
+  assert.equal(timers.size, 1);
+  const cancelled = [...timers.values()][0].fn;
+  workspace.createSession();
+  await tick();
+  const count = app.writes.length;
+  cancelled();
+  await tick();
+  assert.equal(app.writes.length, count);
+  assert.equal(app.writes.at(-1).sessions[0].messages.length, 0);
+  workspace.destroy();
+});
+
+test('a pending paint remains dirty, guards navigation and cannot overwrite another window', async () => {
+  const { app, workspace, paint, saved, advance } = await streamingWorkspace();
+  await paint('已写入', 20);
+  await advance(10);
+  await paint('只在内存中', 30);
+  const state = () => flatten(app.host).find(item => item.dataset.saveState).dataset.saveState;
+  assert.equal(state(), 'saving');
+  let blocked = false;
+  app.win.fire('beforeunload', { preventDefault() { blocked = true; } });
+  assert.equal(blocked, true);
+  app.advanceRevision();
+  await advance(80);
+  assert.equal(state(), 'error');
+  assert.equal(await workspace.flush(), false);
+  assert.deepEqual(saved(), ['已写入']);
+  assert.equal(workspace.getCurrentSession().messages[0].text, '只在内存中');
+  workspace.destroy();
+});
+
+test('automatic scroll behind a slow transaction cannot request an unpainted snapshot', async () => {
+  const { app, workspace, paint, advance, chunk, saved } = await streamingWorkspace();
+  let release;
+  const first = new Promise(resolve => { release = resolve; });
+  const save = app.store.save;
+  app.store.save = async (...args) => {
+    const result = await save(...args);
+    await first;
+    return result;
+  };
+  await paint('第一帧', 10);
+  await advance(70);
+  await paint('第二帧', 20);
+  chunk('未绘制');
+  release();
+  await tick();
+  assert.deepEqual(saved(), ['第一帧']);
+  await paint('末帧', 30);
+  await advance(70);
+  assert.deepEqual(saved(), ['第一帧', '末帧']);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 30);
+  workspace.destroy();
+});
+
+test('a deadline cannot save a newer chunk paired with the previous frame viewport', async () => {
+  const { app, workspace, paint, saved, advance, chunk, hook } = await streamingWorkspace();
+  await paint('首帧', 20);
+  await advance(20);
+  await paint('等待保存', 40);
+  chunk('还没有绘制');
+  await advance(60);
+  assert.deepEqual(saved(), ['首帧']);
+  workspace.conversation.restoreViewState({ followLatest: true, scrollTop: 90 });
+  hook.onStreamFrame();
+  await tick();
+  assert.deepEqual(saved(), ['首帧', '还没有绘制']);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 90);
+  workspace.destroy();
+});
+
+for (const event of ['complete', 'stopped', 'error', 'hidden', 'beforeunload', 'pagehide', 'input', 'scroll', 'flush', 'switch', 'destroy']) {
+  test(`pending stream progress is saved immediately on ${event} without a later timer write`, async () => {
+    const { app, workspace, paint, saved, timers, advance, message } = await streamingWorkspace();
+    await paint('首帧', 10);
+    await advance(15);
+    await paint('最后一段', 20);
+    assert.deepEqual(saved(), ['首帧']);
+    if (event === 'hidden') { app.doc.visibilityState = 'hidden'; app.doc.fire('visibilitychange'); }
+    else if (event === 'input') { app.args.input.value = '草稿'; app.args.input.fire('input'); }
+    else if (event === 'scroll') { workspace.conversation.restoreViewState({ followLatest: false, scrollTop: 2 }); app.args.scroll.fire('scroll'); }
+    else if (event === 'beforeunload') app.win.fire('beforeunload');
+    else if (event === 'pagehide') app.win.fire('pagehide', { persisted: true });
+    else if (event === 'flush') await workspace.flush();
+    else if (event === 'switch') workspace.createSession();
+    else if (event === 'destroy') workspace.destroy();
+    else { message.status = event; workspace.conversation.replaceMessages([{ ...message }]); }
+    await tick();
+    assert.equal(timers.size, 0);
+    assert.equal(app.writes.length, 2);
+    const session = app.writes.at(-1).sessions.find(x => x.messages.length);
+    assert.deepEqual(session.messages[0], message);
+    if (event === 'input') assert.equal(session.draft, '草稿');
+    if (event === 'scroll') assert.equal(session.viewState.scrollTop, 2);
+    await advance(500);
+    assert.equal(app.writes.length, 2);
+    workspace.destroy();
+  });
+}
 
 test('a follow scroll already captured by a text frame skips only the unchanged viewport', async () => {
   const app = harness();
