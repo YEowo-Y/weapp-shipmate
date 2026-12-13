@@ -310,7 +310,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       // Capture new text and its automatic scroll together. Hidden frames may never run.
       if (!disposed && !restoring) persistence?.schedule({ defer: pendingFrame && doc.visibilityState === 'visible' });
     },
-    onStreamFrame() { void persistence?.flush(); },
+    onStreamFrame() { void persistence?.flush({ frame: true }); },
     getDraftContext: () => ({ references: [...(current().references || [])], pendingScenario: current().pendingScenario || 'normal' }),
     setDraftContext(context) {
       Object.assign(current(), context, { references: [...(context.references || [])] });
