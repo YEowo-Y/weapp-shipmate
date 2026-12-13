@@ -55,6 +55,35 @@ test('guide results reuse their schema and retain safe tool/result display', () 
   assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
 });
 
+test('restoring plain and empty-part messages still stops interrupted responses and expires reviews', () => {
+  const value = snapshot();
+  const messages = value.sessions[0].messages;
+  messages.push(
+    { id: 'a1', role: 'assistant', text: '第一段', status: 'streaming', review: { state: 'pending' } },
+    { id: 'a2', role: 'assistant', text: '第二段', parts: [], trace: { state: 'working' } },
+  );
+  const [, plain, empty] = normalizeSessionSnapshot(value, { restore: true }).sessions[0].messages;
+  assert.equal(plain.status, 'stopped');
+  assert.equal(plain.review.state, 'stale');
+  assert.equal(empty.status, 'stopped');
+  assert.equal(empty.trace.state, 'stopped');
+  assert.deepEqual(empty.parts, []);
+  assert.equal(messages[1].status, 'streaming');
+});
+
+test('project call limits apply independently to each message across interleaved text', () => {
+  const value = snapshot();
+  const call = toolCallId => ({ type: 'tool', tool: { kind: 'project', name: 'project_read', toolCallId, state: 'running' } });
+  const parts = [call('a'), { type: 'text', text: '进度' }, call('b')];
+  const messages = value.sessions[0].messages;
+  messages.push({ id: 'a1', role: 'assistant', text: '', parts }, { id: 'a2', role: 'assistant', text: '', parts: [call('a')] });
+  assert.deepEqual(normalizeSessionSnapshot(value), value);
+  messages[2].parts.push(call('a'));
+  assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
+  messages[2].parts = [call('a'), call('b'), call('c')];
+  assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
+});
+
 test('restore interrupts all active display states and expires approvals without changing stored input', () => {
   const value = snapshot();
   value.sessions[0].messages.push({ id: 'a1', role: 'assistant', text: 'Partial', status: 'streaming', trace: { runId: 'r1', state: 'working', elapsedMs: 10 }, tool: { label: 'Tool', state: 'running' }, parts: [{ type: 'text', text: 'Partial' }, { type: 'tool', tool: { label: 'Tool', state: 'running' } }], review: { state: 'accepted', files: ['app.json'], kind: 'local-demo-change' } });
