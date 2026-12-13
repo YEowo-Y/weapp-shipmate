@@ -140,14 +140,16 @@ function sessionSchema(exporting) {
     if (output.tool.kind === 'project' && (output.tool.name !== 'project_read' || !output.tool.toolCallId || (output.result && (!validateAgentResult(output.result).ok || output.result.kind !== output.tool.parameters?.kind || output.tool.state !== 'success')) || (output.tool.state === 'success' && !output.result))) invalid();
     return output;
   };
-  /** @param {unknown} value */
-  const message = value => fields(value, {
+  /** @satisfies {Record<string, (value: unknown) => unknown>} */
+  const messageSchema = {
     provenance, id, role: choice('user', 'assistant'), text, status: choice(...runStates), sourceUserId: id, branchNote: text,
     record: value => fields(value, { kind: choice('note', 'report'), label: value => text(value, 4096) }, ['kind', 'label']),
     references: strings, live: nullable(live), guide: nullable(guide), tool: nullable(tool), parts: value => list(value, part, 4000),
     structuredResult: nullable(resultData), fact: nullable(value => fields(value, { label: text, text, source })),
     advice: nullable(value => fields(value, { text })), review: nullable(review), trace: nullable(trace), error: nullable(errorData),
-  }, ['id', 'role', 'text']);
+  };
+  /** @param {unknown} value */
+  const message = value => fields(value, messageSchema, ['id', 'role', 'text']);
   /** @param {unknown} value */
   const disclosure = value => fields(value, { component: id, open: boolean }, ['component', 'open']);
   /** @param {unknown} value */
@@ -195,8 +197,10 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     for (const msg of item.messages) {
       if (messageIds.has(msg.id)) invalid(); messageIds.add(msg.id);
       if (msg.sourceUserId && !users.has(msg.sourceUserId)) invalid();
-      const projectTools = (msg.parts || []).flatMap(part => part.type === 'tool' && part.tool.kind === 'project' ? [part.tool] : []);
-      if (projectTools.length > 2 || new Set(projectTools.map(tool => tool.toolCallId)).size !== projectTools.length) invalid();
+      if (msg.parts && msg.parts.length > 1) {
+        const projectTools = msg.parts.flatMap(part => part.type === 'tool' && part.tool.kind === 'project' ? [part.tool] : []);
+        if (projectTools.length > 2 || (projectTools.length === 2 && projectTools[0].toolCallId === projectTools[1].toolCallId)) invalid();
+      }
       if (!restore) continue;
       const interrupted = active(msg.status) || active(msg.trace?.state) || msg.tool?.state === 'running' || msg.parts?.some(part => part.type === 'tool' && part.tool.state === 'running');
       if (interrupted) {
