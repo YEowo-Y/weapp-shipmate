@@ -172,12 +172,12 @@ function sessionSchema(exporting) {
 }
 
 // Only used on normalized data. Count one separator per entry, including the last.
-/** @param {unknown} value @param {number} remaining @param {number} [depth] @returns {number} */
-function jsonByteUpperBound(value, remaining, depth = 0) {
+/** @param {unknown} value @param {number} remaining @param {boolean} refine @param {number} [depth] @returns {number} */
+function jsonByteUpperBound(value, remaining, refine, depth = 0) {
   if (typeof value === 'string') {
     // Tabs, newlines, quotes and backslashes need only two bytes after escaping.
     // Other controls and surrogate units may need a six-byte JSON escape.
-    const bytesPerUnit = /[^\t\n\r\u0020-\ud7ff\ue000-\uffff]/.test(value) ? 6 : 3;
+    const bytesPerUnit = !refine || /[^\t\n\r\u0020-\ud7ff\ue000-\uffff]/.test(value) ? 6 : 3;
     return 2 + bytesPerUnit * value.length;
   }
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value).length;
@@ -186,14 +186,14 @@ function jsonByteUpperBound(value, remaining, depth = 0) {
   let bytes = 2;
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      bytes += 1 + jsonByteUpperBound(value[i], remaining - bytes, depth + 1);
+      bytes += 1 + jsonByteUpperBound(value[i], remaining - bytes, refine, depth + 1);
       if (bytes > remaining) return Infinity;
     }
   } else {
     if (!record(value)) return Infinity;
     for (const key of Object.keys(value)) {
       // Quotes around the key, colon, comma and the value.
-      bytes += 4 + 6 * key.length + jsonByteUpperBound(value[key], remaining - bytes, depth + 1);
+      bytes += 4 + 6 * key.length + jsonByteUpperBound(value[key], remaining - bytes, refine, depth + 1);
       if (bytes > remaining) return Infinity;
     }
   }
@@ -258,8 +258,10 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
     scopes.add(reference.projectId);
   }
   if (maxBytes !== Infinity) {
-    // Avoid materializing message histories when even their worst-case encoding fits.
-    if (messageIds.size && jsonByteUpperBound(output, maxBytes) <= maxBytes) return output;
+    // Most histories fit even at six bytes per UTF-16 unit. Only scan string
+    // contents for a tighter bound when lengths alone cannot prove they fit.
+    if (messageIds.size && (jsonByteUpperBound(output, maxBytes, false) <= maxBytes
+        || jsonByteUpperBound(output, maxBytes, true) <= maxBytes)) return output;
     // Splitting a custom array would bypass its JSON conversion.
     const split = output.sessions.length > 1 && !('toJSON' in output.sessions);
     const encoder = new TextEncoder();
