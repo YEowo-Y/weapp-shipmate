@@ -96,13 +96,27 @@ function tokenTree(tokens, context, path = '') {
   return root;
 }
 
+// A late reference definition can change earlier blocks. Compare the parsed
+// result once per top-level block before walking any of its DOM descendants.
+/** @param {MessageNode} a @param {MessageNode} b */
+function sameBlock(a, b) {
+  if (a.tag !== b.tag || a.text !== b.text || a.children.length !== b.children.length) return false;
+  for (const name in a.attrs) if (a.attrs[name] !== b.attrs[name]) return false;
+  for (const name in b.attrs) if (!(name in a.attrs)) return false;
+  for (let i = 0; i < a.children.length; i++) {
+    if (!sameBlock(a.children[i], b.children[i])) return false;
+  }
+  return true;
+}
+
 // Reconcile trusted descriptors, not HTML. Stable block/pre nodes preserve focus
 // and independent reading positions while the last streamed token changes.
 /** @param {Element} host @param {MessageNode[]} descriptors */
-function reconcile(host, descriptors) {
+function reconcile(host, descriptors, topLevel = false) {
   descriptors.forEach((next, index) => {
     let node = host.children[index];
     const previous = node && rendered.get(node);
+    if (topLevel && previous && sameBlock(previous, next)) return;
     if (!node || previous?.tag !== next.tag) {
       const replacement = host.ownerDocument.createElement(next.tag);
       if (node) node.replaceWith(replacement);
@@ -159,5 +173,5 @@ export function renderMessageText(host, value, { copyCode = true } = {}) {
   const tree = literal
     ? (normalized ? normalized.split(/\n{2,}/).map(value => block('p', [], {}, value)) : [])
     : tokenTree(markdown.parse(normalized, {}), context);
-  reconcile(host, tree);
+  reconcile(host, tree, true);
 }
