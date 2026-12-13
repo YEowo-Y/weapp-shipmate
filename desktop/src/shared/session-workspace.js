@@ -206,7 +206,8 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     remember(snapshot); projectCurrentSessions = snapshot.projectCurrentSessions || [];
     return snapshot;
   }
-  function schedule() { if (!disposed && !restoring) persistence?.schedule(); }
+  function queueSave(ifChanged = false) { if (!disposed && !restoring) persistence?.schedule({ ifChanged }); }
+  function schedule() { queueSave(); }
   function renderTitle() {
     if (!recent) {
       title.lastElementChild ? title.lastElementChild.textContent = current().title : title.textContent = current().title;
@@ -694,9 +695,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     setMutationBusy(true);
     try {
       const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
-      if (projectId === activeProjectId && !needsReconcile) return await flush();
+      if (projectId === activeProjectId && !needsReconcile) return await flush(!associate);
       conversation.stop();
-      if (!await flush() || disposed) return false;
+      if (!await flush(!associate && !needsReconcile) || disposed) return false;
       const snapshot = normalizeSessionSnapshot(capture());
       if (needsReconcile) {
         for (const session of snapshot.sessions) {
@@ -741,9 +742,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     confirm.addEventListener('click', () => { persistence?.dispose(); disposed = true; win.removeEventListener('beforeunload', guard); win.location.reload(); });
     surface.body.append(feedback); surface.actions.replaceChildren(exportButton, surface.cancel, confirm);
   }
-  async function flush() {
+  async function flush(ifChanged = false) {
     if (disposed || !persistence) return false;
-    schedule(); const state = await persistence.flush(); return state.state === 'saved' && !state.dirty;
+    queueSave(ifChanged); const state = await persistence.flush(); return state.state === 'saved' && !state.dirty;
   }
   /** @param {BeforeUnloadEvent} event */
   function guard(event) {
@@ -760,7 +761,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   bind(title, 'click', () => openHistory()); bind(create, 'click', createSession); bind(rename, 'click', () => renameSession());
   bind(retry, 'click', () => { void persistence?.retry(); }); bind(backup, 'click', () => download()); bind(reload, 'click', confirmReload);
   for (const type of /** @type {const} */ (['input', 'select', 'scroll'])) bind(input, type, schedule);
-  bind(scroll, 'scroll', schedule, { passive: true }); bind(list, 'toggle', schedule, true); bind(list, 'input', schedule);
+  // Restoring a viewport can emit a scroll after commit. A real move needs no comparison.
+  bind(scroll, 'scroll', () => queueSave(scroll.scrollTop === current().viewState?.scrollTop), { passive: true });
+  bind(list, 'toggle', schedule, true); bind(list, 'input', schedule);
   bind(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') void flush(); });
   bind(win, 'beforeunload', guard);
   bind(win, 'pageshow', event => {
