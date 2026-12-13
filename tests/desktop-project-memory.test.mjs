@@ -40,6 +40,22 @@ function harness(overrides = {}) {
   return { app, node, anchor, calls, document, changes: () => changes, setProject(id) { projectId = id; app.selectChanged(); }, setBusy(value) { busy = value; }, click: id => node(id).listeners.click(), input(id, value) { node(id).value = value; node(id).listeners.input?.(); }, toggle(value) { node('memory-enabled').checked = value; node('memory-enabled').listeners.change?.(); } };
 }
 
+test('first memory open waits for the close control without stealing later focus', async () => {
+  const h = harness(), dismiss = h.node('memory-dismiss');
+  let ready;
+  dismiss.updateComplete = new Promise(resolve => { ready = resolve; });
+  h.app.open(h.anchor);
+  assert.notEqual(h.document.activeElement, dismiss);
+  ready();
+  await setImmediate();
+  assert.equal(h.document.activeElement, dismiss);
+  h.click('memory-dismiss');
+  h.app.open(h.anchor);
+  h.node('memory-search').focus();
+  await setImmediate();
+  assert.equal(h.document.activeElement, h.node('memory-search'));
+});
+
 test('memory loads current scope and empty state without sending or writing; new entries default to disabled', async () => {
   const h = harness(); h.app.open(h.anchor); await setImmediate();
   assert.match(h.node('memory-scope').textContent, /项目 A/); assert.match(h.node('memory-list').textContent, /暂无/);
