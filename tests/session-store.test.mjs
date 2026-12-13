@@ -160,6 +160,67 @@ test('appended backups persist archive metadata, drafts and remapped messages af
 });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('conditional saves skip only identical records after CAS and wait for transaction completion', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const save = (value, revision) => store.save(value, revision, { ifChanged: true });
+  assert.deepEqual(await save(snapshot(), 0), { revision: 1 });
+  db.holdCommit = true;
+  let settled = false;
+  const pending = save(snapshot(), 1).then(result => { settled = true; return result; });
+  await tick();
+  assert.equal(settled, false);
+  db.holdCommit = false; db.releaseCommit();
+  assert.deepEqual(await pending, { revision: 1 });
+  assert.equal(db.commits, 1);
+  db.failNext = 'QuotaExceededError';
+  await assert.rejects(save(snapshot(), 1), code('quota'));
+  assert.deepEqual(await store.save(snapshot(), 1), { revision: 2 });
+  await assert.rejects(save(snapshot(), 1), code('conflict'));
+  assert.equal(db.commits, 2);
+  store.close();
+});
+
+test('conditional comparisons reach nested guide signals without skipping changes', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const value = snapshot(), result = runGuide({ subject_type: 'personal', collects_sensitive: false, has_server_domain: true });
+  result.items[0].signal = { pattern: ['备案'] };
+  const tool = { kind: 'guide', name: 'weapp_shipmate_guide', state: 'success' };
+  value.sessions[0].messages.push({ id: 'a', role: 'assistant', text: '', parts: [{ type: 'tool', tool, result }] });
+  await store.save(value, 0);
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 1 });
+  result.items[0].signal.pattern[0] = '域名';
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 2 });
+  assert.equal(db.commits, 2);
+  store.close();
+});
+
+test('conditional saves keep changed drafts, view state and messages, and sanitize old fields', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const value = snapshot(), session = value.sessions[0];
+  await store.save(value, 0);
+  let revision = 1;
+  for (const change of [
+    () => { session.draft = '草稿'; },
+    () => { session.viewState = { scrollTop: 210, followLatest: false }; },
+    () => { session.viewState.scrollTop = 810; },
+    () => { session.messages[0].text += 'changed'; },
+    () => { session.references = new Array(2); },
+    () => { session.references = new Array(1); },
+    () => { db.records.get('my-miniprogram').snapshot.sessions[0].extra = 1; },
+    () => { db.records.get('my-miniprogram').extra = 1; },
+  ]) {
+    change();
+    const write = await store.save(value, revision, { ifChanged: true });
+    assert.equal(write.revision, ++revision);
+    assert.deepEqual(db.records.get('my-miniprogram'), { revision, snapshot: value });
+  }
+  const record = db.records.get('my-miniprogram');
+  record.snapshot.sessions[0].messages[0].role = 'invalid';
+  await assert.rejects(store.save(value, revision, { ifChanged: true }), code('invalid'));
+  assert.equal(db.commits, revision);
+  store.close();
+});
+
 test('writes acknowledge only commit and survive closing/reopening by workspace', async () => {
   const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
   assert.deepEqual(await store.load(), { revision: 0, snapshot: null });
