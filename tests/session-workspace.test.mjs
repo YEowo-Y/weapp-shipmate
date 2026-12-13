@@ -81,6 +81,52 @@ function rowMenu(app, id, action) {
   return menu;
 }
 
+test('each streamed chunk updates only the reply until persistence takes its own snapshot', async () => {
+  const app = harness({ layout: 'sidebar' });
+  const workspace = await app.mounting;
+  const hook = app.hooks[0];
+  const question = { id: 'q', text: '检查', role: 'user' };
+  const answer = { id: 'a', text: '', role: 'assistant', status: 'streaming' };
+  workspace.conversation.replaceMessages([question, { ...answer }]);
+  const session = workspace.getCurrentSession();
+  const row = find(app.host, 'recent-session');
+  let captures = 0;
+  workspace.conversation.getMessages = () => {
+    captures++;
+    return [{ ...question }, { ...answer }];
+  };
+  for (const text of ['文字', '文字更新']) {
+    const messages = session.messages;
+    const first = messages[0];
+    const previous = captures;
+    answer.text = text;
+    hook.onStreamMessage({ ...answer });
+    assert.equal(captures, previous);
+    assert.equal(session.messages, messages);
+    assert.equal(session.messages[0], first);
+    assert.equal(session.messages[1].text, text);
+    assert.equal(find(app.host, 'recent-session'), row);
+    await tick();
+    assert.ok(captures > previous);
+    assert.equal(app.writes.at(-1).sessions[0].messages[1].text, text);
+  }
+  workspace.destroy();
+});
+
+test('the sidebar creates menu items only for the session being opened', async () => {
+  const app = harness({ layout: 'sidebar' });
+  const workspace = await app.mounting;
+  workspace.createSession();
+  const menus = flatten(app.host).filter(item => item.tag === 'wa-dropdown');
+  const items = () => flatten(app.host).filter(item => item.tag === 'wa-dropdown-item');
+  assert.equal(menus.length, 2);
+  assert.equal(items().length, 0);
+  menus[1].fire('wa-show');
+  assert.deepEqual(items().map(item => item.value), ['rename', 'archive']);
+  assert.equal(items()[1].disabled, false);
+  workspace.destroy();
+});
+
 test('returning from an empty conversation restores reading position after the host changes layout', async () => {
   const app = harness({
     layout: 'sidebar',
