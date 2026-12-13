@@ -27,11 +27,15 @@ function harness({ memoryReadFails = false } = {}) {
   const input = document.createElement('textarea');
   input.setAttribute('aria-describedby', 'desktopInput-hint');
   input.getAttribute = name => input.attributes[name] ?? null;
+  const memory = [];
   let resolveContext = async () => [item()], reads = 0;
   const context = vm.createContext({ document, createChatContext, contextMetadata, createIcon: () => document.createElement('svg'),
     Option: function (text, value) { const o = document.createElement('option'); o.textContent = text; o.value = value; return o; },
     createActionButton: (doc, text) => { const b = doc.createElement('wa-button'); b.textContent = text; return b; },
-    mountProjectMemory: () => ({ open() {}, destroy() {}, selectChanged() {} }),
+    mountProjectMemory() {
+      memory.push('mount');
+      return { open() { memory.push('open'); }, destroy() { memory.push('destroy'); }, selectChanged() { memory.push('select'); } };
+    },
     invoke: async name => {
       if (name === 'project_context_file') return { kind: 'file', id: 'f', title: 'index.js', bytes: 12, text: 'file-content' };
       if (name === 'project_context_report') return { kind: 'report', id: 'r', title: '本机报告', bytes: 14, text: 'report-content' };
@@ -44,10 +48,22 @@ function harness({ memoryReadFails = false } = {}) {
   vm.runInContext(script, context); const app = context.mountChatContext(host, button, () => false, input);
   app.select({ id: 's', projectId: 'p' });
   const node = id => nodes.find(n => n.id === id);
-  return { app, node, input, host, remove: id => nodes.findLast(n => n.dataset.contextRemove === id).listeners.click(), show: () => button.listeners.click(), reads: () => reads, resolver(value) { resolveContext = value; },
+  return { app, node, input, host, memory, remove: id => nodes.findLast(n => n.dataset.contextRemove === id).listeners.click(), show: () => button.listeners.click(), reads: () => reads, resolver(value) { resolveContext = value; },
     async attach() { await button.listeners.click(); node('desktop-context-memory').value = 'note'; node('desktop-context-add-memory').listeners.click(); await setImmediate(); node('desktop-context-dialog').close(); },
   };
 }
+test('attaching context does not mount the project memory editor until it is opened', async () => {
+  const h = harness();
+  await h.attach();
+  assert.deepEqual(h.memory, []);
+  h.app.openMemory();
+  h.app.select({ id: 'other', projectId: 'q' });
+  h.app.openMemory();
+  h.app.destroy();
+  h.app.openMemory();
+  assert.deepEqual(h.memory, ['mount', 'open', 'select', 'open', 'destroy']);
+});
+
 test('composer discloses the selected file, report and memory without exposing their text or carrying them across sessions', async () => {
   const h = harness();
   assert.equal(h.host.hidden, true);

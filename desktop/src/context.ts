@@ -16,7 +16,14 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
   input.setAttribute('aria-describedby', [inputHint, host.id].filter(Boolean).join(' '));
   const state = createChatContext();
   let current: Session | null = null, revision = 0, disposed = false, pending = false;
-  const memoryManager = mountProjectMemory({ getProjectId: () => current?.projectId ?? null, isBusy, onChange: () => { if (dialog.open) void loadSources(); } });
+  let memoryManager: ReturnType<typeof mountProjectMemory> | undefined;
+  function openMemory(anchor?: HTMLElement | null) {
+    if (disposed || isBusy()) return;
+    memoryManager ??= mountProjectMemory({
+      getProjectId: () => current?.projectId ?? null, isBusy, onChange: () => { if (dialog.open) void loadSources(); },
+    });
+    memoryManager.open(anchor ?? button);
+  }
   const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '') => { const node = document.createElement(tag); node.textContent = text; return node; };
   const dialog = element('dialog'); dialog.id = 'desktop-context-dialog'; dialog.className = 'context-dialog';
   dialog.setAttribute('aria-labelledby', 'desktop-context-title');
@@ -104,7 +111,7 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
   button.addEventListener('click', show); dialog.addEventListener('close', onClose);
   files.addEventListener('click', () => void attach('file')); add.addEventListener('click', () => void attach('report'));
   addMemory.addEventListener('click', () => void attach('memory')); memories.addEventListener('change', render);
-  manageMemory.addEventListener('click', () => { if (blocked()) return; dialog.close(); memoryManager.open(button); });
+  manageMemory.addEventListener('click', () => { if (blocked()) return; dialog.close(); openMemory(button); });
   reports.addEventListener('change', render); close.addEventListener('click', () => dialog.close());
   dismiss.addEventListener('click', () => dialog.close());
   return {
@@ -113,11 +120,11 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
       // Streamed text also triggers session notifications. Keep the attachment DOM and its focus.
       if (current?.id === session.id && current.projectId === session.projectId && !dialog.open) return;
       current = { id: session.id, projectId: session.projectId };
-      state.select(current); memoryManager.selectChanged();
+      state.select(current); memoryManager?.selectChanged();
       if (dialog.open) dialog.close();
       render();
     },
-    openMemory(anchor?: HTMLElement | null) { if (!disposed && !isBusy()) memoryManager.open(anchor ?? button); },
+    openMemory,
     async prepare(request: ChatArgs) {
       const generation = revision, projectId = current?.projectId;
       const aborted = () => disposed || request.signal?.aborted || generation !== revision || projectId !== current?.projectId;
@@ -128,7 +135,7 @@ export function mountChatContext(host: HTMLElement, button: HTMLButtonElement, i
       return state.prepare(request, fresh);
     },
     destroy() {
-      disposed = true; revision++; memoryManager.destroy(); state.clear();
+      disposed = true; revision++; memoryManager?.destroy(); state.clear();
       button.removeEventListener('click', show); dialog.remove(); host.replaceChildren();
       if (inputHint) input.setAttribute('aria-describedby', inputHint);
       else input.removeAttribute('aria-describedby');

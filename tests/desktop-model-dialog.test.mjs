@@ -119,7 +119,7 @@ desktopTest('model controller mounts without a global button and delegates manag
   app.quickPicker.options.manage(); await settle();
   assert.equal(managed, 1);
   assert.equal(loaded, 0);
-  assert.equal(app.doc.body.children[0].open, undefined);
+  assert.equal(app.doc.body.children.length, 0);
   app.app.destroy();
 });
 
@@ -201,7 +201,7 @@ desktopTest('composer opens quick selection while header retains credential sett
   const app = harness({ connections: [] });
   app.picker.events.click();
   assert.equal(app.quickPicker.opened, true);
-  assert.equal(app.doc.body.children[0].open, undefined);
+  assert.equal(app.doc.body.children.length, 0);
   app.button.events.click(); await settle();
   assert.equal(app.doc.body.children[0].open, true);
   assert.equal(app.quickPicker.opened, false);
@@ -661,6 +661,19 @@ function embeddedHarness(snapshot, initialSelection = null, options = {}) {
   });
   return { app, client, quickPicker, context, timers, dom, document, get loads() { return loads; }, get disposed() { return disposed; }, get selection() { return selection; } };
 }
+
+desktopTest('the model shortcut works before the connection panel is needed', () => {
+  const app = embeddedHarness({ connections: [] });
+  app.document.dispatchEvent(new app.dom.window.KeyboardEvent('keydown', { key: 'M', ctrlKey: true, shiftKey: true }));
+  assert.equal(app.quickPicker.opened, true);
+  assert.equal(app.document.querySelector('#desktop-model-dialog'), null);
+  assert.equal(app.loads, 0);
+  app.app.destroy();
+  app.app.open();
+  assert.equal(app.disposed, 1);
+  assert.equal(app.document.querySelector('#desktop-model-dialog'), null);
+  app.dom.window.close();
+});
 
 desktopTest('embedded model settings reuse one content tree and select without opening or closing a dialog', async () => {
   const app = embeddedHarness({ connections: [{ providerId: 'openai', status: 'connected', models: [{ id: 'alpha', name: 'Alpha' }] }] });

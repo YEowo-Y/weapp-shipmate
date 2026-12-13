@@ -87,6 +87,12 @@
 .project-folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-folder-row > .app-icon { flex: none; }
 .project-folder-row[aria-current="true"] { background: var(--ds-selected); color: var(--ds-ink-1); }
+/* In a conversation, give the selected surface to the thread within its project. */
+.desktop-layout:not(:has(.desktop-conversation[data-workspace-open="true"], #session-empty:not([hidden])))
+  .project-folder:has(.session-workspace__recent [aria-current="true"]) .project-folder-row[aria-current="true"]:not(:hover) {
+  background: transparent;
+  font-weight: var(--ds-weight-medium);
+}
 .project-folder .session-workspace__recent { min-height: 0; margin: 4px 0 12px 25px; padding: 0; border: 0; }
 .project-folder .session-workspace__recent [data-action="recent-session"] .app-icon { display: none; }
 .session-workspace__recent-entry > .session-workspace__button { padding-right: 38px; }
@@ -423,7 +429,13 @@
   display: flex; align-items: center; gap: var(--ds-space-2); width: 100%;
   min-height: var(--ds-control-sm); padding: 5px var(--ds-space-3); border-radius: inherit;
 }
-.desktop-app [data-component="run-trace"][data-live="true"] > summary { cursor: default; }
+.desktop-app [data-component="run-trace"][data-live="true"] {
+  background: transparent; border-color: transparent;
+}
+.desktop-app [data-component="run-trace"][data-live="true"] > summary { cursor: default; padding-inline: 0; }
+.desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body {
+  border: 0; padding: var(--ds-space-1) 0 0;
+}
 .desktop-app .run-trace__label { flex: 1 1 auto; font-variant-numeric: tabular-nums; min-width: 0; color: var(--ds-ink-2); font-size: var(--ds-text-meta); font-weight: var(--ds-weight-medium); }
 .desktop-app [data-component="run-trace"][data-live="true"] .run-trace__chevron { visibility: hidden; }
 .desktop-app .run-trace__chevron { transition: transform var(--ds-dur-surface) var(--ds-ease-out); }

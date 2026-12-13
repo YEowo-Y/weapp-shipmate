@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { createIcon } from '../desktop/design-previews/components/icons.js';
 import { literalSessionQuery, sessionMatch } from '../desktop/design-previews/session-search.js';
 import { createSessionPersistence } from '../desktop/design-previews/session-persistence.js';
+import { sameStoredValue } from '../desktop/src/shared/session-store.js';
 import { createActionButton, bindActionMenu } from './helpers/ui-action.mjs';
 
 const source = readFileSync(new URL('../desktop/src/shared/session-workspace.js', import.meta.url), 'utf8');
@@ -38,7 +39,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
       if (expected !== revision || (typeof saveError === 'function' ? saveError() : saveError)) throw Object.assign(new Error('Conflict'), { code: 'conflict' });
       writes.push(JSON.parse(JSON.stringify(snapshot))); return { revision: ++revision };
     }, close() {} };
-  const context = vm.createContext({ createSessionStore: () => store, createSessionPersistence, literalSessionQuery, sessionMatch,
+  const context = vm.createContext({ createSessionStore: () => store, createSessionPersistence, sameStoredValue, literalSessionQuery, sessionMatch,
     normalizeSessionSnapshot: value => JSON.parse(JSON.stringify(value)), createIcon, createActionButton, bindActionMenu,
     openSessionDataDialog(options) { dataDialogs.push(options); return { node: node(doc, 'dialog') }; },
     createSessionDataPanel(options) {
@@ -113,6 +114,88 @@ test('each streamed chunk updates only the reply until persistence takes its own
   workspace.destroy();
 });
 
+test('visible stream frames group writes while close, completion and hidden tabs protect the latest text', async () => {
+  const app = harness();
+  const workspace = await app.mounting;
+  const hook = app.hooks[0];
+  const answer = { id: 'a', role: 'assistant', text: '', status: 'streaming' };
+  workspace.conversation.replaceMessages([{ ...answer }]);
+  workspace.conversation.getMessages = () => [{ ...answer }];
+  await tick();
+  const start = app.writes.length;
+  app.doc.visibilityState = 'visible';
+  for (const text of ['一', '一二', '一二三']) {
+    answer.text = text;
+    hook.onStreamMessage({ ...answer }, true);
+    assert.equal(workspace.getCurrentSession().messages[0].text, text);
+    await tick();
+  }
+  assert.equal(app.writes.length, start);
+  let blocked = false;
+  app.win.fire('beforeunload', { preventDefault() { blocked = true; } });
+  assert.equal(blocked, true);
+  hook.onStreamFrame();
+  await tick();
+  assert.equal(app.writes.length, start + 1);
+  assert.equal(app.writes.at(-1).sessions[0].messages[0].text, '一二三');
+
+  answer.text += '四';
+  hook.onStreamMessage({ ...answer }, true);
+  app.doc.visibilityState = 'hidden';
+  app.doc.fire('visibilitychange');
+  await tick();
+  assert.equal(app.writes.at(-1).sessions[0].messages[0].text, answer.text);
+  answer.text += '五';
+  hook.onStreamMessage({ ...answer }, true);
+  await tick();
+  assert.equal(app.writes.at(-1).sessions[0].messages[0].text, answer.text);
+
+  app.doc.visibilityState = 'visible';
+  answer.text += '六';
+  hook.onStreamMessage({ ...answer }, true);
+  answer.status = 'complete';
+  hook.onMessagesChange([{ ...answer }]);
+  await tick();
+  assert.deepEqual(app.writes.at(-1).sessions[0].messages[0], answer);
+  const completed = app.writes.length;
+  hook.onStreamFrame();
+  await tick();
+  assert.equal(app.writes.length, completed);
+  workspace.destroy();
+});
+
+test('a follow scroll already captured by a text frame skips only the unchanged viewport', async () => {
+  const app = harness();
+  const workspace = await app.mounting;
+  const hook = app.hooks[0];
+  const message = { id: 'active', role: 'assistant', text: '流式', status: 'streaming' };
+  workspace.conversation.replaceMessages([message]);
+  let left = 5;
+  app.args.scroll.scrollTop = 120;
+  workspace.conversation.getViewState = () => ({
+    scrollTop: app.args.scroll.scrollTop, followLatest: true,
+    readingPositions: [{ messageId: 'active', key: 'code', top: 0, left }],
+  });
+  app.doc.visibilityState = 'visible';
+  await tick();
+  const start = app.writes.length;
+  hook.onStreamMessage(message, true);
+  hook.onStreamFrame();
+  await Promise.resolve();
+  app.args.scroll.fire('scroll');
+  await tick();
+  assert.equal(app.writes.length, start + 1);
+  left = 30;
+  app.args.scroll.fire('scroll');
+  await tick();
+  assert.equal(app.writes.at(-1).sessions[0].viewState.readingPositions[0].left, 30);
+  app.args.scroll.scrollTop = 60;
+  app.args.scroll.fire('scroll');
+  await tick();
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 60);
+  workspace.destroy();
+});
+
 test('the sidebar creates menu items only for the session being opened', async () => {
   const app = harness({ layout: 'sidebar' });
   const workspace = await app.mounting;
@@ -120,6 +203,9 @@ test('the sidebar creates menu items only for the session being opened', async (
   const menus = flatten(app.host).filter(item => item.tag === 'wa-dropdown');
   const items = () => flatten(app.host).filter(item => item.tag === 'wa-dropdown-item');
   assert.equal(menus.length, 2);
+  assert.deepEqual(menus.map(menu => menu.children[0].tag), ['button', 'button']);
+  assert.equal(menus[1].children[0].type, 'button');
+  assert.ok(menus[1].children[0]['aria-label'].startsWith('会话操作：'));
   assert.equal(items().length, 0);
   menus[1].fire('wa-show');
   assert.deepEqual(items().map(item => item.value), ['rename', 'archive']);

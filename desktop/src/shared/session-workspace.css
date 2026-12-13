@@ -80,10 +80,15 @@
 .session-workspace__recent-entry{position:relative;min-width:0}
 .session-workspace__recent-entry > .session-workspace__button{padding-right:38px}
 .session-workspace__recent-actions{position:absolute;right:2px;top:50%;transform:translateY(-50%)}
-.session-workspace__recent-entry [data-action="session-actions"]{opacity:0;transition:opacity var(--ds-dur-state)}
+.session-workspace__recent-entry [data-action="session-actions"]{
+  display:grid;place-items:center;width:var(--ds-control-xs);height:var(--ds-control-xs);padding:var(--ds-space-1);
+  border:0;border-radius:var(--ds-radius-sm);background:transparent;color:inherit;cursor:pointer;
+  opacity:0;transition:opacity var(--ds-dur-state)
+}
 .session-workspace__recent-entry:hover [data-action="session-actions"],
 .session-workspace__recent-entry:focus-within [data-action="session-actions"]{opacity:1}
-.session-workspace__recent-entry [data-action="session-actions"]::part(base){min-height:28px;width:28px;padding:4px;border:0;background:var(--surface)}
+.session-workspace__recent-entry [data-action="session-actions"]:is(:hover,:focus-visible,[aria-expanded="true"]){background:var(--ds-hover);opacity:1}
+.session-workspace__recent-entry [data-action="session-actions"]:disabled{cursor:default}
 @media(hover:none),(pointer:coarse){.session-workspace__recent-entry [data-action="session-actions"]{opacity:1}}
 .session-workspace__recent [aria-current="true"]{background:var(--surface-3)}
 .session-workspace--sidebar>.session-workspace__status{flex:none;padding:10px 10px 2px;overflow-wrap:anywhere}

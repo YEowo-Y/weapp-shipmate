@@ -2,7 +2,7 @@
 import { mountConversation } from './conversation.js';
 import { createIcon } from './components/icons.js';
 import { createActionButton, bindActionMenu } from './components/ui-kit.js';
-import { createSessionStore, normalizeSessionSnapshot } from './session-store.js';
+import { createSessionStore, normalizeSessionSnapshot, sameStoredValue } from './session-store.js';
 import { createSessionPersistence } from './session-persistence.js';
 import { literalSessionQuery, sessionMatch } from './session-search.js';
 import { openSessionDataDialog, createSessionDataPanel } from './session-data-dialog.js';
@@ -16,8 +16,7 @@ export { sessionMatch };
 /** @typedef {import('./conversation-controller.js').ConversationEvent} ConversationEvent */
 /** @typedef {HTMLElementTagNameMap & { 'wa-dropdown': HTMLElement; 'wa-dropdown-item': HTMLElement & { disabled: boolean } }} WorkspaceElements */
 /** @typedef {HTMLElementEventMap & DocumentEventMap & WindowEventMap} WorkspaceEvents */
-/** @typedef {ReturnType<typeof createActionButton>} ActionButton */
-/** @typedef {{ row: HTMLButtonElement; container: HTMLDivElement; trigger: ActionButton; dispose: () => void; title: string | null; active: boolean | null }} RecentRow */
+/** @typedef {{ row: HTMLButtonElement; container: HTMLDivElement; trigger: HTMLButtonElement; dispose: () => void; title: string | null; active: boolean | null }} RecentRow */
 /** @typedef {ReturnType<typeof createSessionPersistence<WorkspaceSnapshot>>} SessionPersistence */
 
 /** @param {unknown} error */
@@ -228,8 +227,8 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         row.addEventListener('click', () => selectSession(session.id));
         const container = element('div', 'session-workspace__recent-entry');
         const menu = element('wa-dropdown'); menu.setAttribute('placement', 'bottom-end');
-        const trigger = actionButton('会话操作', 'session-actions', { icon: 'ellipsis', appearance: 'plain' });
-        trigger.setAttribute('slot', 'trigger');
+        const trigger = element('button'); trigger.type = 'button'; trigger.dataset.action = 'session-actions';
+        trigger.setAttribute('slot', 'trigger'); trigger.append(createIcon(doc, 'ellipsis'));
         menu.append(trigger);
         // wa-show runs before the dropdown selects and focuses its first item.
         menu.addEventListener('wa-show', () => {
@@ -304,12 +303,14 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   conversation = mountConversation({ ...conversationOptions, input, sendButton, scroll, list, status, jumpButton,
     initialMessages: [], deferInitialRender: true,
     // Full-list observers still receive an independent snapshot on every chunk.
-    onStreamMessage: conversationOptions.onMessagesChange ? undefined : message => {
+    onStreamMessage: conversationOptions.onMessagesChange ? undefined : (message, pendingFrame) => {
       const session = current();
       session.messages[session.messages.length - 1] = message;
       onSessionChange?.(session, true);
-      schedule();
+      // Capture new text and its automatic scroll together. Hidden frames may never run.
+      if (!disposed && !restoring) persistence?.schedule({ defer: pendingFrame && doc.visibilityState === 'visible' });
     },
+    onStreamFrame() { void persistence?.flush({ frame: true }); },
     getDraftContext: () => ({ references: [...(current().references || [])], pendingScenario: current().pendingScenario || 'normal' }),
     setDraftContext(context) {
       Object.assign(current(), context, { references: [...(context.references || [])] });
@@ -778,7 +779,15 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   bind(retry, 'click', () => { void persistence?.retry(); }); bind(backup, 'click', () => download()); bind(reload, 'click', confirmReload);
   for (const type of /** @type {const} */ (['input', 'select', 'scroll'])) bind(input, type, schedule);
   // Restoring a viewport can emit a scroll after commit. A real move needs no comparison.
-  bind(scroll, 'scroll', () => queueSave(scroll.scrollTop === current().viewState?.scrollTop), { passive: true });
+  bind(scroll, 'scroll', () => {
+    const session = current();
+    const unchangedTop = scroll.scrollTop === session.viewState?.scrollTop;
+    // The follow scroll event can arrive while this frame's snapshot is still being
+    // written. An equal offset alone would miss changes inside code or tool readers.
+    if (unchangedTop && session.viewState?.followLatest && session.messages.at(-1)?.status === 'streaming'
+      && sameStoredValue(session.viewState, conversation.getViewState())) return;
+    queueSave(unchangedTop);
+  }, { passive: true });
   bind(list, 'toggle', schedule, true); bind(list, 'input', schedule);
   bind(doc, 'visibilitychange', () => { if (doc.visibilityState === 'hidden') void flush(); });
   bind(win, 'beforeunload', guard);

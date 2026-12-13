@@ -29,6 +29,26 @@ test('a conditional save cannot weaken a pending edit, retry or explicit snapsho
   assert.deepEqual(calls, [[3, true], [3, false], [4, false], [5, true], [5, false], [6, false]]);
 });
 
+test('a deferred frame is dirty immediately and respects revision conflicts before paint', async () => {
+  const writes = [];
+  let text = 'first';
+  const queue = createSessionPersistence({ revision: 8, getSnapshot: () => text, store: {
+    async save(value, revision) {
+      writes.push([value, revision]);
+      throw Object.assign(new Error('conflict'), { code: 'conflict' });
+    },
+  } });
+  queue.schedule({ defer: true });
+  assert.deepEqual(queue.getState(), { state: 'saving', revision: 8, dirty: true });
+  await tick();
+  assert.equal(writes.length, 0);
+  text = 'latest';
+  queue.schedule({ defer: true });
+  assert.deepEqual(await queue.flush(), { state: 'error', revision: 8, dirty: true, code: 'conflict' });
+  await queue.retry();
+  assert.deepEqual(writes, [['latest', 8]]);
+});
+
 test('microtask batching persists the latest snapshot and serializes changes made during a transaction', async () => {
   const writes = [], states = []; let snapshot = { text: 'a' };
   const queue = createSessionPersistence({ revision: 4, getSnapshot: () => snapshot, onStatus: state => states.push(state), store: {
@@ -48,6 +68,55 @@ test('microtask batching persists the latest snapshot and serializes changes mad
   assert.deepEqual(await flush, { state: 'saved', revision: 6, dirty: false });
   assert.equal(queue.hasUnsavedChanges(), false);
 });
+
+test('finishing an earlier transaction does not drain text still waiting for its frame', async () => {
+  const first = deferred(), writes = [];
+  let snapshot = 'started';
+  const queue = createSessionPersistence({ getSnapshot: () => snapshot, store: {
+    save(value, revision) {
+      writes.push([value, revision]);
+      return writes.length === 1 ? first.promise : Promise.resolve({ revision: revision + 1 });
+    },
+  } });
+  queue.schedule();
+  await tick();
+  snapshot = 'text only';
+  queue.schedule({ defer: true });
+  first.resolve({ revision: 1 });
+  await tick();
+  assert.deepEqual(writes, [['started', 0]]);
+  assert.deepEqual(queue.getState(), { state: 'saving', revision: 1, dirty: true });
+  snapshot = 'text and viewport';
+  assert.equal((await queue.flush()).dirty, false);
+  assert.deepEqual(writes, [['started', 0], ['text and viewport', 1]]);
+});
+
+for (const frame of [true, false]) {
+  test(`a delayed ${frame ? 'paint' : 'explicit flush'} acknowledges only requested frames`, async () => {
+    const first = deferred(), writes = [];
+    let text = 'a', viewport = 1;
+    const queue = createSessionPersistence({ getSnapshot: () => ({ text, viewport }), store: {
+      save(value, revision) {
+        writes.push(value);
+        return writes.length === 1 ? first.promise : Promise.resolve({ revision: revision + 1 });
+      },
+    } });
+    queue.schedule();
+    await tick();
+    text = 'ab'; viewport = 2;
+    queue.schedule({ defer: true });
+    const second = queue.flush({ frame });
+    text = 'abc';
+    queue.schedule({ defer: true });
+    first.resolve({ revision: 1 });
+    assert.equal((await second).dirty, true);
+    // A superseded paint can wait for the latest viewport. An explicit flush cannot.
+    assert.equal(writes.length, frame ? 1 : 2);
+    viewport = 3;
+    assert.equal((await queue.flush()).dirty, false);
+    assert.deepEqual(writes.at(-1), { text: 'abc', viewport: 3 });
+  });
+}
 
 test('transaction failure preserves dirty content and revision until explicit retry succeeds', async () => {
   let fails = true, calls = 0, snapshot = 'first';

@@ -15,12 +15,45 @@ const providerHelp: Record<string, { keyUrl: string; note: string }> = {
   kimi: { keyUrl: 'https://platform.kimi.com/console/api-keys', note: '使用 Kimi API 开放平台密钥。当前支持非思考文本聊天模型（如 Kimi K2.6）；需要保留思考过程的模型暂不列入目录。' },
 };
 
-/** Shared model controls support either the native dialog or the settings workspace. */
-export function mountModelConnections({ button, picker, select, isBusy, getSelection, onManage }: {
+type ConnectionOptions = {
   button?: HTMLButtonElement; picker: HTMLButtonElement; onManage?: () => void;
   select: (value: Selection) => boolean; isBusy: () => boolean; getSelection: () => Selection | null;
-}) {
+};
+
+/** Keep the composer picker available without constructing the provider editor at startup. */
+export function mountModelConnections(options: ConnectionOptions) {
+  const { button, picker, select, isBusy, getSelection, onManage } = options;
   const client = createConnectionClient(desktopModelFetch);
+  let panel: ReturnType<typeof mountConnectionPanel> | undefined;
+  let disposed = false;
+  function getPanel() {
+    if (disposed && !panel) throw new Error('Model connections have been disposed');
+    return panel ??= mountConnectionPanel(options, client, () => quickPicker.close());
+  }
+  function open(anchor?: HTMLElement | null) {
+    if (!disposed && !isBusy()) getPanel().open(anchor);
+  }
+  const quickPicker = mountModelPicker({ anchor: picker, providers, connections: () => client.snapshot?.connections || [],
+    load: () => client.load(), select, getSelection, isBusy: () => Boolean(panel?.isBusy()) || isBusy(), manage: onManage ?? (() => open(picker)) });
+  const openFromButton = () => open(button);
+  button?.addEventListener('click', openFromButton);
+  function shortcut(event: KeyboardEvent) { if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') { event.preventDefault(); if (!panel?.isOpen()) quickPicker.open(); } }
+  document.addEventListener('keydown', shortcut);
+  return {
+    open,
+    get settings() { return getPanel().settings; },
+    destroy() {
+      disposed = true; panel?.destroy(); client.dispose(); quickPicker.destroy();
+      button?.removeEventListener('click', openFromButton); document.removeEventListener('keydown', shortcut);
+    },
+  };
+}
+
+function mountConnectionPanel(
+  { picker, select, isBusy, getSelection }: ConnectionOptions,
+  client: ReturnType<typeof createConnectionClient>,
+  closePicker: () => void,
+) {
   const dialog = document.createElement('dialog');
   dialog.id = 'desktop-model-dialog'; dialog.className = 'desktop-model-dialog';
   dialog.setAttribute('aria-labelledby', 'desktop-model-title');
@@ -355,7 +388,7 @@ export function mountModelConnections({ button, picker, select, isBusy, getSelec
     const current = getSelection();
     if (current && providers.some(p => p[0] === current.providerId)) selected = current.providerId;
     search.value = ''; editorState = ''; resetScroll(); render();
-    quickPicker.close();
+    closePicker();
     if (!embedded && !dialog.open) dialog.showModal();
     nav.querySelector<HTMLElement>('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     const loading = load(); if (!embedded) focusField();
@@ -404,12 +437,9 @@ export function mountModelConnections({ button, picker, select, isBusy, getSelec
       return node;
     },
   };
-  const quickPicker = mountModelPicker({ anchor: picker, providers, connections: () => client.snapshot?.connections || [],
-    load: () => client.load(), select, getSelection, isBusy: () => busy || isBusy(), manage: onManage ?? (() => open(picker)) });
-  const openFromButton = () => open(button);
-  button?.addEventListener('click', openFromButton);
-  function shortcut(event: KeyboardEvent) { if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') { event.preventDefault(); if (!isOpen()) quickPicker.open(); } }
-  document.addEventListener('keydown', shortcut);
   render();
-  return { open, settings, destroy() { disposed = true; closeEmbedded(); clearTimeout(timer); client.dispose(); button?.removeEventListener('click', openFromButton); quickPicker.destroy(); document.removeEventListener('keydown', shortcut); panel.remove(); dialog.remove(); } };
+  return {
+    open, settings, isOpen, isBusy: () => busy,
+    destroy() { disposed = true; closeEmbedded(); clearTimeout(timer); panel.remove(); dialog.remove(); },
+  };
 }

@@ -86,6 +86,21 @@ test('streaming supports nested blocks, unique reading keys and preserves local 
   assert.equal(buttons[0].textContent, '已复制');
 });
 
+test('stable blocks avoid descendant reads while later reference definitions still update earlier links', () => {
+  const node = host();
+  const source = '**固定段落**\n\n参考 [说明][ref]\n\n';
+  updateMessageText(node, source);
+  const stable = node.children[0], children = stable.children;
+  let reads = 0;
+  Object.defineProperty(stable, 'children', { get() { reads++; return children; } });
+  for (const url of ['https://example.org/a', 'https://example.org/abc']) {
+    updateMessageText(node, source + '[ref]: ' + url);
+    assert.equal(node.children[0], stable);
+    assert.equal(reads, 0);
+    assert.equal(descendants(node.children[1]).find(item => item.tag === 'a').attributes.href, url);
+  }
+});
+
 test('streamed token structure converges with one-shot parsing across every character', () => {
   const source = '## Heading\n\n- **bold** and `code`\n- [safe](https://example.com)\n\n```js\n<script>literal</script>\n```\n\n| A | B |\n| :--- | ---: |\n| 1 | 2 |';
   const streamed = host();

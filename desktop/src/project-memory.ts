@@ -186,7 +186,12 @@ export function mountProjectMemory(options: Options) {
       if (disposed || dialog.open) return;
       anchor = opener; projectId = options.getProjectId(); snapshot = null; current = null; pending = null; guarded = null; prompt.hidden = true; editor.hidden = true;
       title.value = ''; text.value = ''; enabled.checked = false; search.value = ''; scope.textContent = projectId ? '当前项目 · 读取中' : '未选择项目';
-      dialog.showModal(); anchor?.setAttribute('aria-expanded', 'true'); renderList(); controls(); dismiss.focus();
+      dialog.showModal(); anchor?.setAttribute('aria-expanded', 'true'); renderList(); controls();
+      // On first open the custom button may still be creating its focus target.
+      const initialFocus = document.activeElement;
+      void Promise.resolve(dismiss.updateComplete).then(() => {
+        if (!disposed && dialog.open && document.activeElement === initialFocus) dismiss.focus();
+      });
       message(!projectId ? '请先选择项目，再管理项目记忆。' : options.isBusy() ? '任务执行中，完成后可重新读取记忆。' : ''); void read();
     },
     selectChanged() {

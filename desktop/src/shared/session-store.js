@@ -296,7 +296,7 @@ function storageError(error) {
 // Compare the raw record, including unknown keys that a normal save would remove.
 // Avoid allocating serialized copies of both histories inside the transaction.
 /** @param {unknown} a @param {unknown} b @returns {boolean} */
-function sameStoredValue(a, b, depth = 0) {
+export function sameStoredValue(a, b, depth = 0) {
   if (Object.is(a, b)) return true;
   // Allow the full nested guide signal in a message tool result.
   if (depth > 16) return false;
