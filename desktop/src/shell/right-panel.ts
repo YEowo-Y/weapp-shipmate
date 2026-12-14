@@ -1,5 +1,6 @@
 import type { Artifact, Project } from '../projects';
 import type { RightPanelHostOptions } from './right-panel-renderer';
+import { hasPanelBridge, readPanelProgress, type PanelProgressRead } from './right-panel-progress';
 import type { PreflightEvidence, RightPanelSnapshot, RightPanelTabId } from './right-panel-types';
 
 export type RightPanelOptions = RightPanelHostOptions & {
@@ -34,12 +35,25 @@ export function mountRightPanel(
   let loading: Promise<void> | undefined;
   let queuedPartial: Partial<RightPanelSnapshot> | undefined;
   let queuedArtifact: { artifact: Artifact | null; preflightEvidence?: PreflightEvidence } | undefined;
-  let queuedProject: { project: Project | null; summary?: string | null } | undefined;
+  let queuedProject: { project: Project | null; summary?: string | null; progress?: PanelProgressRead } | undefined;
   let queuedDrawer: boolean | undefined;
   let queuedBusy: boolean | undefined;
+  const visible = () => !host.closest('.desktop-layout[data-panel="closed"]');
+  let deferred = !visible();
+
+  function panelFocused() {
+    return visible() && host!.contains(host!.ownerDocument.activeElement);
+  }
+
+  function selectPendingTab(event: MouseEvent) {
+    const id = (event.target as Element).closest('[role="tab"]')?.id;
+    const activeTab = (['release', 'evidence', 'changes', 'devtools'] as const).find(tab => id === `shell-init-tab-${tab}`);
+    if (activeTab) queuedPartial = { ...queuedPartial, activeTab };
+  }
 
   function showFallback(failed: boolean) {
     if (disposed || controller) return;
+    const restoreFocus = panelFocused();
     host!.setAttribute('aria-busy', String(!failed));
     const card = document.createElement('div');
     card.className = `shell-state-card${failed ? ' shell-state-card--error' : ''}`;
@@ -58,6 +72,10 @@ export function mountRightPanel(
       card.append(retry);
     }
     host!.replaceChildren(card);
+    if (restoreFocus) {
+      card.tabIndex = -1;
+      (card.querySelector('button') ?? card).focus({ preventScroll: true });
+    }
   }
 
   async function ensureLoaded() {
@@ -65,31 +83,38 @@ export function mountRightPanel(
     if (host!.getAttribute('aria-busy') !== 'true' || host!.children.length === 0) {
       showFallback(false);
     }
+    host!.addEventListener('click', selectPendingTab);
     loading = (async () => {
       try {
         const mod = await loadRenderer();
         if (disposed) return;
+        const restoreFocus = panelFocused();
         host!.removeAttribute('aria-busy');
         host!.replaceChildren();
         controller = mod.createRightPanelController(host!, options);
         if (queuedDrawer !== undefined) controller.setDrawerMode(queuedDrawer);
         if (queuedBusy !== undefined) controller.setBusy(queuedBusy);
-        if (queuedProject !== undefined) controller.syncProject(queuedProject.project, queuedProject.summary);
+        if (queuedProject) {
+          controller.syncProject(queuedProject.project, queuedProject.summary, queuedProject.progress);
+          queuedProject = undefined;
+        }
         if (queuedArtifact) {
           controller.setArtifact(queuedArtifact.artifact, queuedArtifact.preflightEvidence);
           queuedArtifact = undefined;
         }
         if (queuedPartial !== undefined) controller.update(queuedPartial);
+        if (restoreFocus) host!.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
       } catch {
         if (!disposed) showFallback(true);
       } finally {
+        host!.removeEventListener('click', selectPendingTab);
         loading = undefined;
       }
     })();
     return loading;
   }
 
-  void ensureLoaded();
+  if (!deferred) void ensureLoaded();
 
   return {
     update(partial: Partial<RightPanelSnapshot>) {
@@ -108,17 +133,35 @@ export function mountRightPanel(
       }
     },
     syncProject(project: Project | null, summary?: string | null) {
+      if (disposed) return;
       if (controller) controller.syncProject(project, summary);
       else {
         if (queuedArtifact?.artifact && queuedArtifact.artifact.projectId !== (project?.id ?? null)) {
           queuedArtifact = undefined;
         }
         queuedProject = { project, summary };
+        const badge = host.ownerDocument.getElementById('desktop-workflow-progress');
+        if (!badge) return;
+        badge.textContent = '';
+        // Keep progress independent of a pending or failed renderer import.
+        if (project && hasPanelBridge(host, options.invoke)) {
+          const progress = readPanelProgress(options.invoke, project.id);
+          queuedProject.progress = progress;
+          void progress.then(({ completedCount, model }) => {
+            if (!disposed && queuedProject?.progress === progress) badge.textContent = `${completedCount}/${model.stages.length}`;
+          }, () => { /* Opening the panel exposes the error and its retry action. */ });
+        }
       }
     },
     setDrawerMode(isDrawer: boolean) {
       if (controller) controller.setDrawerMode(isDrawer);
-      else queuedDrawer = isDrawer;
+      else {
+        queuedDrawer = isDrawer;
+        if (deferred && visible()) {
+          deferred = false;
+          void ensureLoaded();
+        }
+      }
     },
     setBusy(isBusy: boolean) {
       if (controller) controller.setBusy(isBusy);
@@ -132,6 +175,8 @@ export function mountRightPanel(
     },
     destroy() {
       disposed = true;
+      host.removeEventListener('click', selectPendingTab);
+      queuedProject = undefined;
       queuedArtifact = undefined;
       controller?.destroy();
       controller = undefined;
