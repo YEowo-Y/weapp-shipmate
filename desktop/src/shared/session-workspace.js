@@ -311,7 +311,11 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     if (activeDialog?.dataset.kind === 'find' && activeDialog.dataset.sessionId !== currentSessionId) activeDialog.close();
     restoring = true;
     const session = current();
-    conversation.replaceMessages(session.messages, session.viewState, { deferViewRestore: true });
+    // The workspace already owns these messages. Only title generation or an
+    // external observer needs a second copy echoed back during restoration.
+    conversation.replaceMessages(session.messages, session.viewState, {
+      deferViewRestore: true, notify: Boolean(session.autoTitle || conversationOptions.onMessagesChange),
+    });
     conversation.setModelSelection(session.modelSelection || null);
     conversation.setDraft(session.draft, session.edit, session.draftView);
     restoring = false; renderTitle(); notifySession();
