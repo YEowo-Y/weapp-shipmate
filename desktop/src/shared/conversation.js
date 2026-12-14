@@ -1428,7 +1428,7 @@ export function mountConversation(options) {
     const shell = /** @type {HTMLElement | null} */ (scroll.closest('.conversation-shell'));
     if (shell) {
       const offset = Math.ceil(shell.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom + 14);
-      shell.style.setProperty('--conversation-jump-offset', `${Math.max(14, offset)}px`);
+      jumpButton.style.setProperty('--conversation-jump-offset', `${Math.max(14, offset)}px`);
     }
     const width = entries.find(entry => !entry.target || entry.target === input)?.contentRect.width;
     const widthChanged = width !== undefined && Number.isFinite(width) && width > 0 && width !== observedWidth;
@@ -1499,9 +1499,9 @@ export function mountConversation(options) {
     /**
      * @param {readonly ConversationMessage[]} nextMessages
      * @param {ViewState | null} [saved]
-     * @param {{ deferViewRestore?: boolean }} [layout]
+     * @param {{ deferViewRestore?: boolean; notify?: boolean }} [options]
      */
-    replaceMessages(nextMessages, saved, { deferViewRestore = false } = {}) {
+    replaceMessages(nextMessages, saved, { deferViewRestore = false, notify = true } = {}) {
       if (destroyed) return;
       viewEpoch++;
       cancelStreamFrame();
@@ -1527,7 +1527,7 @@ export function mountConversation(options) {
         restoreViewState(saved);
       }
       updateControls(CONVERSATION_STATES.IDLE);
-      emitMessages();
+      if (notify) emitMessages();
     },
     getViewState,
     restoreViewState,

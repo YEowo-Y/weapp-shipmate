@@ -47,6 +47,22 @@ test('deferred session restoration mounts the new messages without first scrolli
   app.view.destroy();
 });
 
+test('restoring a workspace can skip the redundant message echo without sharing its array', () => {
+  const received = [];
+  const app = harness([], { onMessagesChange: messages => received.push(messages) });
+  const messages = turns();
+  const text = messages[0].text;
+  app.view.replaceMessages(messages, null, { deferViewRestore: true, notify: false });
+  assert.equal(received.length, 0);
+  messages[0].text = 'changed outside';
+  assert.equal(app.view.getMessages()[0].text, text);
+  app.view.replaceMessages(messages, null, { deferViewRestore: true });
+  assert.equal(received.length, 1);
+  received[0][0].text = 'changed by the observer';
+  assert.equal(app.view.getMessages()[0].text, 'changed outside');
+  app.view.destroy();
+});
+
 test('an empty workbench restores its heading and never offers a latest-message jump', () => {
   const app = harness([]);
   app.scroll.scrollHeight = 1400;
@@ -2256,7 +2272,12 @@ test('jump control stays above the reader boundary when recovery feedback change
   }
   const app = harness(turns(), { documentView: { ResizeObserver } });
   const offsets = [];
-  const shell = { getBoundingClientRect: () => ({ bottom: 850 }), style: { setProperty: (_, value) => offsets.push(value) } };
+  app.jumpButton.style.setProperty = (name, value) => {
+    assert.equal(name, '--conversation-jump-offset');
+    offsets.push(value);
+  };
+  const shell = { getBoundingClientRect: () => ({ bottom: 850 }),
+    style: { setProperty: () => assert.fail('the whole conversation must not inherit the jump offset') } };
   app.scroll.closest = () => shell;
   app.scroll.getBoundingClientRect = () => ({ top: 80, bottom: 610 });
   observer.callback([{ target: app.scroll, contentRect: { width: 700, height: 530 } }]);

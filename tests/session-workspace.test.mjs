@@ -24,7 +24,7 @@ function node(doc, tag = 'div') {
     focus() { doc.activeElement = this; }, select() {}, showModal() { this.open = true; }, close() { this.open = false; Promise.resolve().then(() => this.fire('close')); },
   };
 }
-function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange, onSave } = {}) {
+function harness({ loaded = null, loadError = false, saveError = false, layout, storageStatus, projectScoped, onOpenDataSettings, onSessionChange, onSave, conversationOptions } = {}) {
   const doc = { createElement(tag) { return node(doc, tag); } };
   doc.createTextNode = text => Object.assign(node(doc, '#text'), { textContent: text });
   doc.createElementNS = (_namespace, tag) => node(doc, tag);
@@ -53,7 +53,10 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
       return { stop() { lifecycle.push('stop'); }, destroy() { lifecycle.push('destroy'); },
         getMessages: () => messages, getDraftState: () => ({ draft: input.value, edit }), getViewState: () => view,
         getModelSelection: () => model, setModelSelection(value) { model = value; options.onModelSelectionChange?.(value); },
-        replaceMessages(value, saved) { messages = value; restoredViews.push(saved); options.onMessagesChange?.(value); },
+        replaceMessages(value, saved, { notify = true } = {}) {
+          messages = value; restoredViews.push(saved);
+          if (notify) options.onMessagesChange?.(value.map(message => ({ ...message })));
+        },
         setDraft(value, editing) { input.value = value; edit = editing || null; options.onDraftChange?.(); },
         restoreViewState(value) { view = value || null; scroll.scrollTop = value?.scrollTop ?? 0; },
         focusMessage(messageId) {
@@ -65,7 +68,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
     },
   });
   vm.runInContext(source.replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*\};\r?\n/gm, '').replace(/export /g, ''), context);
-  const args = { host, input, layout, storageStatus, projectScoped, onOpenDataSettings, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
+  const args = { host, input, layout, storageStatus, projectScoped, onOpenDataSettings, conversationOptions, sendButton: node(doc), scroll, list: node(doc), status: node(doc), jumpButton: node(doc),
     onSessionChange(session) { lifecycle.push(session.id); onSessionChange?.(session, scroll); } };
   const mounting = context.mountSessionWorkspace(args);
   return { mounting, context, host, doc, win, args, hooks, store, writes, lifecycle, dataDialogs, dataPanels, restoredViews, advanceRevision() { revision++; }, setLoadError(value) { loadError = value; }, setSaveError(value) { saveError = value; } };
@@ -81,6 +84,25 @@ function rowMenu(app, id, action) {
   menu.fire('wa-after-hide');
   return menu;
 }
+
+test('restore only echoes the history for automatic titles or an external message observer', async () => {
+  for (const mode of ['ordinary', 'title', 'observer']) {
+    const messages = [{ id: 'q', role: 'user', text: '检查设置', status: 'complete' }];
+    const session = { id: 'session-1', title: '已有标题', autoTitle: mode === 'title', draft: '', messages };
+    const received = [];
+    const app = harness({
+      loaded: { version: 1, currentSessionId: session.id, sessionSequence: 1, sessions: [session] },
+      conversationOptions: mode === 'observer' ? { onMessagesChange: value => received.push(value) } : {},
+    });
+    const workspace = await app.mounting;
+    const restored = workspace.getCurrentSession();
+    assert.equal(restored.messages === messages, mode === 'ordinary');
+    assert.equal(restored.title, mode === 'title' ? '检查设置' : '已有标题');
+    assert.deepEqual(received, mode === 'observer' ? [messages] : []);
+    assert.equal(app.writes.length, 0);
+    workspace.destroy();
+  }
+});
 
 test('each streamed chunk updates only the reply until persistence takes its own snapshot', async () => {
   const app = harness({ layout: 'sidebar' });

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { deriveWorkflow } from '../../../src/workflow.mjs';
+import { hasPanelBridge, readPanelProgress, type PanelProgressRead } from './right-panel-progress';
 import { createArtifactDownloader } from '../shared/artifact-download.js';
 import { validatePreflightItem } from '../shared/guide-contract.js';
 import { createHandoff } from '../shared/repair-handoff.js';
@@ -24,7 +24,6 @@ import {
   type RightPanelSnapshot,
   type RightPanelTabId,
   type StageSummaryItem,
-  type WorkflowBasisSnapshot,
 } from './right-panel-types';
 
 type InvokeFn = <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -265,9 +264,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
   };
 
   function hasNativeBridge() {
-    if (!options.invoke) return false;
-    const win = container.ownerDocument.defaultView as (Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }) | null;
-    return typeof win?.__TAURI_INTERNALS__?.invoke === 'function';
+    return hasPanelBridge(container, options.invoke);
   }
 
   async function checkDevtools(selectInstall: boolean) {
@@ -391,7 +388,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
     });
   }
 
-  async function loadProjectData(project: Project, lastCheckSummary?: string | null) {
+  async function loadProjectData(project: Project, lastCheckSummary?: string | null, progress?: PanelProgressRead) {
     const token = ++syncEpoch;
     lastCheckMemo = lastCheckSummary;
     if (!hasNativeBridge()) {
@@ -413,7 +410,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
       snapshot.releaseState.status === 'ready' &&
       snapshot.releaseState.workflowBasis?.project.id === project.id;
     if (!isSameProjectReady) {
-      if (badge) badge.textContent = '';
+      if (badge && !progress) badge.textContent = '';
       snapshot.releaseState = { status: 'loading' };
       snapshot.changesState = { status: 'loading' };
       render();
@@ -422,15 +419,10 @@ export function createRightPanelController(container: HTMLElement, options: Righ
     await Promise.all([
       (async () => {
         try {
-          const wfBasis = await options.invoke!<WorkflowBasisSnapshot>('project_workflow', { projectId: project.id });
+          const { wfBasis, model, completedCount } = await (progress ?? readPanelProgress(options.invoke!, project.id));
           if (disposed || token !== syncEpoch) return;
-          if (wfBasis?.project?.id !== project.id) {
-            throw new Error('返回的项目与当前选择不符，请重新加载。');
-          }
-          const model = deriveWorkflow(wfBasis);
           snapshot.project = wfBasis.project;
           snapshot.rulesVersion = wfBasis.rulesVersion;
-          const completedCount = model.stages.filter(s => s.status === 'confirmed' || s.status === 'not_applicable').length;
           const stages: StageSummaryItem[] = model.stages.map(s => ({
             id: s.id,
             title: s.title,
@@ -516,7 +508,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
       applyArtifact(artifact, preflightEvidence);
       render();
     },
-    syncProject(project: Project | null, lastCheckSummary?: string | null) {
+    syncProject(project: Project | null, lastCheckSummary?: string | null, progress?: PanelProgressRead) {
       if (disposed) return;
       if (snapshot.project?.id !== project?.id) applyArtifact(null);
       snapshot.project = project;
@@ -529,7 +521,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
         render();
         return;
       }
-      void loadProjectData(project, lastCheckSummary);
+      void loadProjectData(project, lastCheckSummary, progress);
     },
     setDrawerMode(isDrawer: boolean) {
       if (disposed || snapshot.isDrawer === isDrawer) return;

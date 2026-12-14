@@ -156,6 +156,13 @@ async function mountWorkflowPanelHarness(initialProjectOverrides = {}, hooks = {
   const host = document.createElement('aside');
   host.id = 'desktop-right-panel';
   document.body.replaceChildren(badge, host);
+  if (hooks.closed) {
+    const layout = document.createElement('div');
+    layout.className = 'desktop-layout';
+    layout.dataset.panel = 'closed';
+    document.body.replaceChildren(layout);
+    layout.append(badge, host);
+  }
 
   let panel;
   await act(async () => {
@@ -189,7 +196,7 @@ async function mountWorkflowPanelHarness(initialProjectOverrides = {}, hooks = {
         onOpenWorkflow: () => { fullWorkflowOpened++; },
         onOpenSource: url => { openedSources.push(url); },
       },
-      async () => realRendererModule,
+      hooks.loadRenderer ?? (async () => realRendererModule),
     );
     await flushAsync();
   });
@@ -227,6 +234,76 @@ async function mountWorkflowPanelHarness(initialProjectOverrides = {}, hooks = {
     setSaveSubjectAllowed(next) { saveSubjectAllowed = next; },
   };
 }
+
+test('a hidden panel updates the sidebar and shares its workflow read with the renderer on first open', async () => {
+  const h = await mountWorkflowPanelHarness({}, { closed: true });
+  assert.equal(h.badge.textContent, '0/8');
+  assert.equal(h.host.childElementCount, 0);
+  assert.deepEqual(h.calls.map(([cmd]) => cmd), ['project_workflow']);
+  await act(async () => {
+    h.host.parentElement.dataset.panel = 'open';
+    h.panel.setDrawerMode(true);
+    await flushAsync();
+  });
+  assert.equal(h.host.querySelectorAll('details.shell-stage').length, 8);
+  assert.deepEqual(h.calls.map(([cmd]) => cmd), ['project_workflow', 'project_repair_snapshot']);
+});
+
+test('a stale hidden workflow read cannot repopulate the badge after leaving a project', async () => {
+  let release;
+  const h = await mountWorkflowPanelHarness({}, { closed: true, onInvoke: cmd => {
+    if (cmd === 'project_workflow') return new Promise(resolve => { release = resolve; });
+  } });
+  h.panel.syncProject(null);
+  release();
+  await flushAsync();
+  assert.equal(h.badge.textContent, '');
+  assert.equal(h.host.childElementCount, 0);
+});
+
+test('a failed renderer import never blocks progress for a new project or silently retries the import', async () => {
+  let imports = 0;
+  const h = await mountWorkflowPanelHarness({}, {
+    closed: true,
+    loadRenderer: async () => { imports++; throw new Error('chunk unavailable'); },
+  });
+  h.host.parentElement.dataset.panel = 'open';
+  h.panel.setDrawerMode(true);
+  await flushAsync();
+  assert.ok(h.host.querySelector('[data-panel-retry]'));
+  h.host.parentElement.dataset.panel = 'closed';
+  h.panel.setDrawerMode(false);
+  h.setProjectExternal({ ...h.getProject(), id: 'proj-b' });
+  h.panel.syncProject(h.getProject());
+  await flushAsync();
+  assert.equal(h.badge.textContent, '0/8');
+  assert.equal(h.calls.at(-1)[1].projectId, 'proj-b');
+  assert.equal(imports, 1);
+});
+
+test('opening while the badge loads shares the pending read and exposes a failed read for explicit retry', async () => {
+  let fail;
+  const h = await mountWorkflowPanelHarness({}, { closed: true, onInvoke: cmd => {
+    if (cmd === 'project_workflow' && !fail) return new Promise((_, reject) => { fail = reject; });
+  } });
+  const reads = () => h.calls.filter(([cmd]) => cmd === 'project_workflow').length;
+  await act(async () => {
+    h.host.parentElement.dataset.panel = 'open';
+    h.panel.setDrawerMode(true);
+    await flushAsync();
+    fail(new Error('read failed'));
+    await flushAsync();
+  });
+  assert.equal(reads(), 1);
+  assert.equal(h.badge.textContent, '');
+  await act(async () => {
+    h.host.querySelector('[data-state-retry="release"]').click();
+    await flushAsync();
+  });
+  assert.equal(reads(), 2);
+  assert.equal(h.badge.textContent, '0/8');
+  assert.equal(h.host.querySelectorAll('details.shell-stage').length, 8);
+});
 
 test('F02 CSS token & disabled-state contract: shell.css uses only defined --ds-* tokens and styles disabled buttons/fields', () => {
   const shellCss = readRepoFile('desktop/src/shell/shell.css');

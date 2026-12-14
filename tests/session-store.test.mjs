@@ -125,7 +125,7 @@ function fakeIDB() {
         tx.objectStore = () => ({ get(value) { key = value; requestGet = {}; return requestGet; }, put(value, target) { staged = structuredClone(value); key = target; return {}; } });
         queue.push(() => { queueMicrotask(() => {
           if (tx.aborted) { next(); return; }
-          requestGet.result = structuredClone(records.get(key)); requestGet.onsuccess?.();
+          requestGet.result = structuredClone(records.get(key)); api.onRead?.(requestGet.result); requestGet.onsuccess?.();
           const commit = () => {
             if (tx.aborted) { next(); return; }
             if (api.failNext) { tx.error = { name: api.failNext }; api.failNext = null; tx.abort(); next(); return; }
@@ -177,6 +177,28 @@ test('conditional saves skip only identical records after CAS and wait for trans
   assert.deepEqual(await store.save(snapshot(), 1), { revision: 2 });
   await assert.rejects(save(snapshot(), 1), code('conflict'));
   assert.equal(db.commits, 2);
+  store.close();
+});
+
+test('identical conditional saves avoid reparsing the stored messages while changed saves and loads still validate them', async () => {
+  const db = fakeIDB(), store = createSessionStore({ indexedDB: db });
+  const value = snapshot();
+  await store.save(value, 0);
+  let traversals = 0;
+  db.onRead = record => {
+    const messages = record.snapshot.sessions[0].messages;
+    Object.defineProperty(messages, 'map', { value: callback => {
+      traversals++;
+      return Array.prototype.map.call(messages, callback);
+    } });
+  };
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 1 });
+  assert.equal(traversals, 0);
+  value.sessions[0].draft = 'Edited';
+  assert.deepEqual(await store.save(value, 1, { ifChanged: true }), { revision: 2 });
+  assert.equal(traversals, 1);
+  await store.load();
+  assert.equal(traversals, 2);
   store.close();
 });
 

@@ -415,18 +415,22 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, databaseN
           try {
             const current = /** @type {unknown} */ (request.result);
             let revision = 0;
+            let unchanged = false;
             /** @type {SessionSnapshot | null} */
             let saved = null;
             if (current !== undefined) {
               if (!record(current) || typeof current.revision !== 'number' || !Number.isSafeInteger(current.revision) || current.revision < 1) invalid();
               revision = current.revision;
-              saved = normalizeSessionSnapshot(current.snapshot, { restore: !snapshot });
+              // save() already validated the candidate. An exact raw match at the
+              // expected revision needs no second copy of the entire history.
+              unchanged = !!snapshot && ifChanged && revision === expectedRevision && sameStoredValue({ revision, snapshot }, current);
+              if (!unchanged) saved = normalizeSessionSnapshot(current.snapshot, { restore: !snapshot });
             }
             if (!snapshot) result = { revision, snapshot: saved };
             else {
               if (revision !== expectedRevision) throw failure('conflict', '其他页面已保存更新，当前内容未覆盖历史记录。');
               if (!Number.isSafeInteger(revision + 1)) throw failure('limit');
-              if (ifChanged && sameStoredValue({ revision, snapshot }, current)) {
+              if (unchanged) {
                 result = { revision };
               } else {
                 store.put({ revision: revision + 1, snapshot }, workspace);
