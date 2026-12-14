@@ -356,6 +356,8 @@
 @property --sf-bottom { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --sf-left { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --sf-right { syntax: "<length>"; inherits: false; initial-value: 0px; }
+/* The animated gradient belongs to the scroller, never its message subtree. */
+@property --sf-mask { syntax: "*"; inherits: false; }
 .desktop-app [data-scroll-fade] {
   --sf-size: var(--ds-scroll-fade-size);
   transition: --sf-top 150ms ease-out, --sf-bottom 150ms ease-out, --sf-left 150ms ease-out, --sf-right 150ms ease-out;
