@@ -26,7 +26,7 @@
 }
 
 /* One focus language: 2px accent ring with a canvas gap. */
-.desktop-app :is(button, a, select, input, textarea, summary, [tabindex]):not(.agent-composer__input):focus-visible {
+.desktop-app :is(button, a, select, input, textarea, summary, [tabindex]):not(.agent-composer__input, .ui-tabs__trigger):focus-visible {
   outline: 2px solid var(--ds-focus);
   outline-offset: 2px;
 }
