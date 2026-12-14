@@ -52,6 +52,8 @@ test('F00 tokens, CSS & DESIGN.md: layout widths, dropdown tokens, explicit anch
   assert.match(designTokens, /--ds-measure:\s*704px;/);
   assert.doesNotMatch(polishCss, /--ds-sidebar-width:\s*304px/);
   assert.match(polishCss, /@property --sf-mask\s*\{[^}]*inherits:\s*false;/, 'animated fade masks stay on their scrollers');
+  assert.match(shellCss, /\.ui-tabs__trigger:focus-visible\s*\{[^}]*outline-offset:\s*-2px;/, 'scrollable tabs draw focus inside the button');
+  assert.match(polishCss, /:not\([^)]*\.ui-tabs__trigger[^)]*\):focus-visible/, 'the global outer ring must not override tab focus');
   assert.match(shellCss, /\.ui-dropdown__popup\b/, 'shell.css must style DropdownMenu popup with --ds-* tokens');
   assert.match(shellCss, /\.ui-dropdown__item\b/, 'shell.css must style DropdownMenu items with --ds-* tokens');
   assert.match(shellCss, /anchor-name:\s*--desktop-more-anchor/, 'shell.css must define explicit CSS anchor for #desktop-more');
