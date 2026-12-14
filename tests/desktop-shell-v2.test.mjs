@@ -51,6 +51,7 @@ test('F00 tokens, CSS & DESIGN.md: layout widths, dropdown tokens, explicit anch
   assert.match(designTokens, /--ds-panel-width:\s*404px;/);
   assert.match(designTokens, /--ds-measure:\s*704px;/);
   assert.doesNotMatch(polishCss, /--ds-sidebar-width:\s*304px/);
+  assert.match(polishCss, /@property --sf-mask\s*\{[^}]*inherits:\s*false;/, 'animated fade masks stay on their scrollers');
   assert.match(shellCss, /\.ui-dropdown__popup\b/, 'shell.css must style DropdownMenu popup with --ds-* tokens');
   assert.match(shellCss, /\.ui-dropdown__item\b/, 'shell.css must style DropdownMenu items with --ds-* tokens');
   assert.match(shellCss, /anchor-name:\s*--desktop-more-anchor/, 'shell.css must define explicit CSS anchor for #desktop-more');
@@ -402,6 +403,52 @@ test('F00 responsive drawers, modal triggers, tools-panel focus & header menu: 1
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'true');
   panelToggle.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }));
   assert.equal(moreBtn.getAttribute('aria-expanded'), 'false');
+});
+
+test('a closed right panel waits for the first visible layout and preserves the pending tab and focus', async () => {
+  const { mountRightPanel } = loadDesktopModule('src/shell/right-panel.ts');
+  const { document } = dom.window;
+  for (const first of ['drawer', 'inline', 'cancel']) {
+    document.body.innerHTML = '<div class="desktop-layout" data-panel="closed"><aside aria-busy="true"><button role="tab" id="shell-init-tab-evidence"><span>依据</span></button></aside></div>';
+    const host = document.querySelector('aside');
+    const calls = [];
+    let resolveChunk;
+    const panel = mountRightPanel({ host }, () => {
+      calls.push('load');
+      return new Promise(resolve => { resolveChunk = resolve; });
+    });
+    panel.setDrawerMode(false);
+    panel.syncProject({ id: 'a' });
+    panel.setBusy(true);
+    assert.deepEqual(calls, []);
+    host.parentElement.dataset.panel = 'open';
+    panel.setDrawerMode(first !== 'inline');
+    host.firstChild.focus();
+    host.querySelector('span').click();
+    assert.deepEqual(calls, ['load']);
+    panel.syncProject({ id: 'b' });
+    panel.setBusy(false);
+    if (first === 'cancel') {
+      host.parentElement.dataset.panel = 'closed';
+      panel.setDrawerMode(false);
+      host.firstChild.blur();
+    }
+    resolveChunk({ createRightPanelController(root) {
+      root.innerHTML = '<button role="tab" aria-selected="true">上线进度</button>';
+      return {
+        setDrawerMode: mode => calls.push(mode),
+        setBusy: busy => calls.push(busy),
+        syncProject: project => calls.push(project.id),
+        update: partial => calls.push(partial.activeTab),
+        destroy() {},
+      };
+    } });
+    await setImmediate();
+    assert.deepEqual(calls, ['load', first === 'drawer', false, 'b', 'evidence']);
+    assert.equal(document.activeElement === host.firstChild, first === 'drawer' || first === 'inline');
+    panel.destroy();
+  }
+  document.body.replaceChildren();
 });
 
 test('F00 right panel React + Base UI tabs: preserves initial HTML skeleton, chunk retry, states, real ArrowRight/Home/End nav, and governance safety', async () => {
