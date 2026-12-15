@@ -47,6 +47,28 @@ test('deferred session restoration mounts the new messages without first scrolli
   app.view.destroy();
 });
 
+test('restore and follow scrolls only change jump visibility when crossing the threshold', () => {
+  const app = harness(turns());
+  app.scroll.scrollHeight = 3200;
+  app.scroll.clientHeight = 400;
+  app.view.restoreViewState({ followLatest: true });
+  const writes = [];
+  let hidden = app.jumpButton.hidden;
+  Object.defineProperty(app.jumpButton, 'hidden', {
+    get: () => hidden,
+    set(value) { hidden = value; writes.push(value); },
+  });
+  app.view.restoreViewState({ followLatest: true });
+  app.scroll.dispatch('scroll');
+  assert.deepEqual(writes, []);
+  for (const top of [310, 320, 2800, 2799]) {
+    app.scroll.scrollTop = top;
+    app.scroll.dispatch('scroll');
+  }
+  assert.deepEqual(writes, [false, true]);
+  app.view.destroy();
+});
+
 test('restoring a workspace can skip the redundant message echo without sharing its array', () => {
   const received = [];
   const app = harness([], { onMessagesChange: messages => received.push(messages) });
