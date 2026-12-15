@@ -202,13 +202,28 @@ function RightPanelView({
   );
 }
 
-export function createRightPanelController(container: HTMLElement, options: RightPanelHostOptions = {}) {
+type PanelProgress = PanelProgressRead | Awaited<PanelProgressRead>;
+
+export type RightPanelInitial = {
+  drawer?: boolean;
+  busy?: boolean;
+  project?: { project: Project | null; summary?: string | null; progress?: PanelProgress };
+  artifact?: { artifact: Artifact | null; preflightEvidence?: PreflightEvidence };
+  partial?: Partial<RightPanelSnapshot>;
+};
+
+export function createRightPanelController(
+  container: HTMLElement,
+  options: RightPanelHostOptions = {},
+  initial: RightPanelInitial = {},
+) {
   const root = createRoot(container);
   const workflowDrafts = createWorkflowDraftStore();
   const pendingDraftClears = new Set<{ projectId: string; afterEpoch: number; clear: () => void }>();
   const downloader = options.onDownloadArtifact
     ? null
     : createArtifactDownloader({ documentRef: container.ownerDocument });
+  let mounting = true;
   let disposed = false;
   let syncEpoch = 0;
   let latestWorkflowRead: { state: RightPanelSnapshot['releaseState']; projectId: string; epoch: number } | undefined;
@@ -252,8 +267,8 @@ export function createRightPanelController(container: HTMLElement, options: Righ
 
   const snapshot: RightPanelSnapshot = {
     activeTab: 'release',
-    isDrawer: false,
-    isBusy: false,
+    isDrawer: initial.drawer ?? false,
+    isBusy: initial.busy ?? false,
     project: null,
     rulesVersion: null,
     artifact: null,
@@ -374,7 +389,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
   };
 
   function render() {
-    if (disposed) return;
+    if (disposed || mounting) return;
     flushSync(() => {
       const read = latestWorkflowRead;
       for (const pending of pendingDraftClears) {
@@ -388,7 +403,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
     });
   }
 
-  async function loadProjectData(project: Project, lastCheckSummary?: string | null, progress?: PanelProgressRead) {
+  async function loadProjectData(project: Project, lastCheckSummary?: string | null, progress?: PanelProgress) {
     const token = ++syncEpoch;
     lastCheckMemo = lastCheckSummary;
     if (!hasNativeBridge()) {
@@ -419,7 +434,8 @@ export function createRightPanelController(container: HTMLElement, options: Righ
     await Promise.all([
       (async () => {
         try {
-          const { wfBasis, model, completedCount } = await (progress ?? readPanelProgress(options.invoke!, project.id));
+          const read = progress ?? readPanelProgress(options.invoke!, project.id);
+          const { wfBasis, model, completedCount } = 'wfBasis' in read ? read : await read;
           if (disposed || token !== syncEpoch) return;
           snapshot.project = wfBasis.project;
           snapshot.rulesVersion = wfBasis.rulesVersion;
@@ -450,6 +466,8 @@ export function createRightPanelController(container: HTMLElement, options: Righ
           };
         }
         latestWorkflowRead = { state: snapshot.releaseState, projectId: project.id, epoch: token };
+        // A sidebar read that settled after mount need not wait for repair history.
+        if (progress && snapshot.changesState.status === 'loading') render();
       })(),
       (async () => {
         try {
@@ -486,9 +504,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
     snapshot.evidenceState = deriveEvidenceState(artifact, preflightEvidence);
   }
 
-  render();
-
-  return {
+  const controller = {
     update(partial: Partial<RightPanelSnapshot>) {
       if (disposed) return;
       if (partial.project !== undefined && partial.project?.id !== snapshot.project?.id) {
@@ -508,7 +524,7 @@ export function createRightPanelController(container: HTMLElement, options: Righ
       applyArtifact(artifact, preflightEvidence);
       render();
     },
-    syncProject(project: Project | null, lastCheckSummary?: string | null, progress?: PanelProgressRead) {
+    syncProject(project: Project | null, lastCheckSummary?: string | null, progress?: PanelProgress) {
       if (disposed) return;
       if (snapshot.project?.id !== project?.id) applyArtifact(null);
       snapshot.project = project;
@@ -562,4 +578,12 @@ export function createRightPanelController(container: HTMLElement, options: Righ
       pendingDraftClears.clear();
     },
   };
+
+  // Replay the queued state before the first commit, preserving update precedence.
+  if (initial.project) controller.syncProject(initial.project.project, initial.project.summary, initial.project.progress);
+  if (initial.artifact) controller.setArtifact(initial.artifact.artifact, initial.artifact.preflightEvidence);
+  if (initial.partial) controller.update(initial.partial);
+  mounting = false;
+  render();
+  return controller;
 }
