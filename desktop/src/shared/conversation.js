@@ -289,6 +289,12 @@ export function mountConversation(options) {
     return messageWindow.end === messages.length && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 88;
   }
 
+  /** @param {boolean} hidden */
+  function setJumpHidden(hidden) {
+    // Avoid invalidating styles immediately before measuring the viewport.
+    if (jumpButton.hidden !== hidden) jumpButton.hidden = hidden;
+  }
+
   function rememberViewport() {
     let anchor;
     if (!followLatest || readingDetails) {
@@ -472,9 +478,9 @@ export function mountConversation(options) {
     if (shouldFollow) {
       scroll.scrollTop = messages.length ? scroll.scrollHeight : 0;
       followLatest = true;
-      jumpButton.hidden = true;
+      setJumpHidden(true);
     } else {
-      jumpButton.hidden = !messages.length;
+      setJumpHidden(!messages.length);
     }
     rememberViewport();
   }
@@ -485,9 +491,9 @@ export function mountConversation(options) {
     if (forceBottom || (followLatest && !readingDetails)) {
       scroll.scrollTop = messages.length ? scroll.scrollHeight : 0;
       followLatest = true;
-      jumpButton.hidden = true;
+      setJumpHidden(true);
     } else {
-      jumpButton.hidden = !messages.length;
+      setJumpHidden(!messages.length);
     }
     rememberViewport();
   }
@@ -544,7 +550,7 @@ export function mountConversation(options) {
     readingAnchor = null;
     scroll.scrollTop = Math.max(0, top);
     followLatest = isNearBottom();
-    jumpButton.hidden = followLatest;
+    setJumpHidden(followLatest);
     rememberViewport();
     article.tabIndex = -1;
     article.focus({ preventScroll: true });
@@ -1160,7 +1166,7 @@ export function mountConversation(options) {
       component: detail.dataset.component,
     } : null;
     followLatest = !readingDetails && isNearBottom();
-    jumpButton.hidden = followLatest;
+    setJumpHidden(followLatest);
     rememberViewport();
   }
   /** @param {FocusEvent} event */
@@ -1177,7 +1183,7 @@ export function mountConversation(options) {
       readingKey: target.dataset.readingKey,
     };
     followLatest = false;
-    jumpButton.hidden = false;
+    setJumpHidden(false);
     rememberViewport();
   }
   /** @param {HTMLElement | null} target */
@@ -1192,7 +1198,7 @@ export function mountConversation(options) {
     readingDetails = true;
     readingAnchor = { messageId: target.dataset.messageId, component: 'guide-result' };
     followLatest = false;
-    jumpButton.hidden = false;
+    setJumpHidden(false);
     rememberViewport();
   }
   /** @param {{ target: EventTarget | null; isComposing?: boolean }} event */
@@ -1221,7 +1227,7 @@ export function mountConversation(options) {
   function onScroll() {
     if (settleViewportResize()) return;
     followLatest = !readingDetails && isNearBottom();
-    jumpButton.hidden = !messages.length || followLatest;
+    setJumpHidden(!messages.length || followLatest);
     rememberViewport();
   }
   function onJump() {
@@ -1232,7 +1238,7 @@ export function mountConversation(options) {
     readingDetails = false;
     followLatest = true;
     scroll.scrollTop = scroll.scrollHeight;
-    jumpButton.hidden = true;
+    setJumpHidden(true);
     rememberViewport();
   }
 
@@ -1336,7 +1342,7 @@ export function mountConversation(options) {
     followLatest = saved ? Boolean(saved.followLatest) : options.initialScroll === 'bottom';
     scroll.scrollTop = !messages.length ? 0 : followLatest ? scroll.scrollHeight : top;
     if (!readingDetails && isNearBottom()) followLatest = true;
-    jumpButton.hidden = !messages.length || followLatest;
+    setJumpHidden(!messages.length || followLatest);
     rememberViewport();
   }
 
@@ -1455,7 +1461,7 @@ export function mountConversation(options) {
     if (options.initialScroll !== 'bottom') {
       scroll.scrollTop = 0;
       followLatest = isNearBottom();
-      jumpButton.hidden = !messages.length || followLatest;
+      setJumpHidden(!messages.length || followLatest);
     }
     autosize();
     rememberViewport();
@@ -1483,7 +1489,7 @@ export function mountConversation(options) {
       readingAnchor = null;
       if (article) scroll.scrollTop += article.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
       followLatest = isNearBottom();
-      jumpButton.hidden = followLatest;
+      setJumpHidden(followLatest);
       rememberViewport();
       announce('报告已加入本地会话。');
       return { ok: true };
