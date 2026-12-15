@@ -197,7 +197,15 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     snapshot.projectCurrentSessions.push({ projectId, sessionId });
   }
   const notifySession = () => onSessionChange?.(current());
-  function capture() {
+  let initialScrollPending = false;
+  let initialSelectionPending = false;
+  function capture(forSave = false) {
+    // Search, history and export refresh current() without saving. It can no
+    // longer serve as the stored value for a delayed restore event.
+    if (!forSave) {
+      initialScrollPending = false;
+      initialSelectionPending = false;
+    }
     if (conversation) Object.assign(current(), /** @satisfies {Pick<Session, 'draft' | 'draftView' | 'edit' | 'messages' | 'modelSelection' | 'viewState'>} */ ({
       ...conversation.getDraftState(),
       messages: conversation.getMessages(), modelSelection: conversation.getModelSelection(), viewState: conversation.getViewState(),
@@ -307,9 +315,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         : '保存失败，当前内容仍在本页。请重试或下载备份；不会覆盖已保存的其他版本。';
     if (returnFocus) input.focus({ preventScroll: true });
   }
-  let initialScrollPending = false;
-  function restore() {
-    initialScrollPending = false;
+  function restore(initialProject = false) {
     if (activeDialog?.dataset.kind === 'find' && activeDialog.dataset.sessionId !== currentSessionId) activeDialog.close();
     restoring = true;
     const session = current();
@@ -323,6 +329,10 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     restoring = false; renderTitle(); notifySession();
     // The host can change scroll geometry when it hides the empty state.
     conversation.restoreViewState(session.viewState);
+    // Project selection checks the revision independently. Restoring the viewport
+    // and draft can dispatch delayed scroll and select events in either order.
+    initialScrollPending = Boolean(initialProject && session.viewState?.scrollTop);
+    initialSelectionPending = Boolean(initialProject && session.draft && session.draftView);
   }
   input.disabled = sendButton.disabled = false;
   conversation = mountConversation({ ...conversationOptions, input, sendButton, scroll, list, status, jumpButton,
@@ -374,12 +384,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     },
     onEvent(event) { conversationOptions.onEvent?.(event); onEvent?.(event); },
   });
-  restore();
-  // Project selection checks the stored revision independently of the browser's
-  // delayed scroll event for an already saved, nonzero reading position.
-  initialScrollPending = Boolean(projectScoped && current().viewState?.scrollTop);
+  restore(projectScoped);
   create.disabled = rename.disabled = title.disabled = false;
-  if (!temporaryMode) persistence = createSessionPersistence({ store, revision: loaded.revision, getSnapshot: capture, onStatus: saveStatus });
+  if (!temporaryMode) persistence = createSessionPersistence({ store, revision: loaded.revision, getSnapshot: () => capture(true), onStatus: saveStatus });
   saveStatus({ state: temporaryMode ? 'error' : 'saved' });
   if (!loaded.snapshot) schedule();
   if (restoreInputFocus) input.focus({ preventScroll: true });
@@ -830,19 +837,30 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   }
   bind(title, 'click', () => openHistory()); bind(create, 'click', createSession); bind(rename, 'click', () => renameSession());
   bind(retry, 'click', () => { void persistence?.retry(); }); bind(backup, 'click', () => download()); bind(reload, 'click', confirmReload);
-  for (const type of /** @type {const} */ (['input', 'select', 'scroll'])) bind(input, type, schedule);
+  /** @param {Session} session */
+  function matchesRestoredState(session) {
+    const { draft, draftView, edit } = conversation.getDraftState();
+    return draft === session.draft && sameStoredValue(draftView, session.draftView)
+      && sameStoredValue(edit, session.edit ?? null)
+      && sameStoredValue(conversation.getModelSelection(), session.modelSelection ?? null)
+      && sameStoredValue(session.viewState, conversation.getViewState());
+  }
+  bind(input, 'input', schedule);
+  bind(input, 'scroll', schedule);
+  bind(input, 'select', () => {
+    if (initialSelectionPending) {
+      initialSelectionPending = false;
+      if (matchesRestoredState(current())) return;
+    }
+    schedule();
+  });
   // Restoring a viewport can emit a scroll after commit. A real move needs no comparison.
   bind(scroll, 'scroll', () => {
     const session = current();
     const initialScroll = initialScrollPending;
     initialScrollPending = false;
     const unchangedTop = scroll.scrollTop === session.viewState?.scrollTop;
-    if (initialScroll && unchangedTop && sameStoredValue(session.viewState, conversation.getViewState())) {
-      const { draft, draftView, edit } = conversation.getDraftState();
-      if (draft === session.draft && sameStoredValue(draftView, session.draftView)
-        && sameStoredValue(edit, session.edit ?? null)
-        && sameStoredValue(conversation.getModelSelection(), session.modelSelection ?? null)) return;
-    }
+    if (initialScroll && unchangedTop && matchesRestoredState(session)) return;
     // The follow scroll event can arrive while this frame's snapshot is still being
     // written. An equal offset alone would miss changes inside code or tool readers.
     if (unchangedTop && session.viewState?.followLatest && session.messages.at(-1)?.status === 'streaming'
