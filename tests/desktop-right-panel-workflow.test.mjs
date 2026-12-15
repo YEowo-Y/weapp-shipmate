@@ -249,6 +249,72 @@ test('a hidden panel updates the sidebar and shares its workflow read with the r
   assert.deepEqual(h.calls.map(([cmd]) => cmd), ['project_workflow', 'project_repair_snapshot']);
 });
 
+test('first open shows the cached workflow while repair history is still pending and ignores stale repairs', async () => {
+  let finishRepair;
+  const h = await mountWorkflowPanelHarness({}, { closed: true, onInvoke: cmd => {
+    if (cmd === 'project_repair_snapshot' && !finishRepair) {
+      return new Promise(resolve => { finishRepair = resolve; });
+    }
+  } });
+  const snapshots = [];
+  const observer = new h.window.MutationObserver(() => {
+    if (h.host.querySelector('#desktop-panel-close')) snapshots.push(h.host.querySelectorAll('details.shell-stage').length);
+  });
+  observer.observe(h.host, { childList: true, subtree: true });
+  await act(async () => {
+    h.host.parentElement.dataset.panel = 'open';
+    h.panel.setDrawerMode(true);
+    await flushAsync();
+  });
+  observer.disconnect();
+  assert.equal(snapshots[0], 8, 'a settled workflow is present on the first drawer render');
+  assert.ok(h.host.querySelector('#panel-workflow-subject:enabled'));
+  assert.deepEqual(h.calls.map(([cmd]) => cmd), ['project_workflow', 'project_repair_snapshot']);
+  await act(async () => {
+    h.setProjectExternal({ ...h.getProject(), id: 'proj-b' });
+    h.panel.syncProject(h.getProject());
+    h.panel.selectTab('changes');
+    await flushAsync();
+    finishRepair({ operations: [{ operationId: 'stale', writeState: 'applied', createdAt: 1 }] });
+    await flushAsync();
+  });
+  // Force a fresh render so a stale in-memory result cannot hide behind a skipped commit.
+  act(() => { h.panel.selectTab('release'); });
+  act(() => { h.panel.selectTab('changes'); });
+  assert.match(h.host.textContent, /暂无本机修复改动/);
+  assert.equal(h.host.querySelector('[aria-selected="true"] .ui-tabs__badge'), null);
+  assert.doesNotMatch(h.host.textContent, /已写入 app\.json/);
+});
+
+test('a pending sidebar read can finish before repair history without clearing the selected tab', async () => {
+  let finishWorkflow;
+  let finishRepair;
+  const h = await mountWorkflowPanelHarness({}, { closed: true, onInvoke: cmd => {
+    if (cmd === 'project_workflow') return new Promise(resolve => { finishWorkflow = resolve; });
+    if (cmd === 'project_repair_snapshot') return new Promise(resolve => { finishRepair = resolve; });
+  } });
+  await act(async () => {
+    h.host.parentElement.dataset.panel = 'open';
+    h.panel.setDrawerMode(true);
+    await flushAsync();
+  });
+  assert.equal(h.host.querySelectorAll('details.shell-stage').length, 0);
+  await act(async () => {
+    finishWorkflow();
+    await flushAsync();
+  });
+  assert.equal(h.host.querySelectorAll('details.shell-stage').length, 8);
+  act(() => { h.panel.selectTab('changes'); });
+  assert.match(h.host.textContent, /正在读取本机修复记录/);
+  await act(async () => {
+    finishRepair({ operations: [] });
+    await flushAsync();
+  });
+  assert.match(h.host.textContent, /暂无本机修复改动/);
+  assert.match(h.host.querySelector('[role="tab"][aria-selected="true"]').textContent, /改动/);
+  assert.deepEqual(h.calls.map(([cmd]) => cmd), ['project_workflow', 'project_repair_snapshot']);
+});
+
 test('a stale hidden workflow read cannot repopulate the badge after leaving a project', async () => {
   let release;
   const h = await mountWorkflowPanelHarness({}, { closed: true, onInvoke: cmd => {
