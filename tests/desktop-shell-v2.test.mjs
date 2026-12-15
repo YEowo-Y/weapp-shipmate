@@ -189,6 +189,38 @@ afterEach(() => {
 });
 after(() => dom.window.close());
 
+test('F00 first paint: match closed drawers and reserve sidebar icons until the shell mounts', t => {
+  const page = new JSDOM(readRepoFile('desktop/index.html'));
+  t.after(() => page.window.close());
+  const { document } = page.window;
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = readRepoFile('desktop/src/shell/shell.css');
+  const layout = document.querySelector('.desktop-layout');
+  const rules = [...style.sheet.cssRules];
+  const nav = document.getElementById('desktop-navigation');
+  const toggle = document.getElementById('desktop-panel-toggle');
+  const icon = document.querySelector('#desktop-home-open > [data-icon]');
+  const toggleHidden = () => rules.some(rule => rule.style?.visibility === 'hidden' && toggle.matches(rule.selectorText));
+  assert.ok(toggleHidden(), 'empty toggles should not be focusable before the drawer state is known');
+  const masksOff = () => rules.some(rule => rule.style?.['mask-image'] === 'none' && nav.matches(rule.selectorText));
+  assert.ok(masksOff(), 'skip the sidebar mask before the project rows mount');
+  const slot = rules.find(rule => rule.style?.['inline-size'] === 'var(--ds-icon-md)' && icon.matches(rule.selectorText));
+  assert.ok(slot, 'reserve the same width as the incoming icon');
+  icon.appendChild(document.createElement('svg'));
+  assert.ok(!icon.matches(slot.selectorText), 'the mounted SVG owns its size');
+
+  for (const [width, id, mode] of [[1180, 'desktop-right-panel', 'panelMode'], [820, 'desktop-sidebar', 'sidebarMode']]) {
+    const drawer = document.getElementById(id);
+    const media = rules.find(rule => rule.media?.mediaText === `(max-width: ${width}px)`);
+    const hidden = () => [...media.cssRules].some(rule => rule.style?.display === 'none' && drawer.matches(rule.selectorText));
+    assert.ok(hidden(), `${id} should not cover the conversation before mount`);
+    layout.dataset[mode] = 'drawer';
+    assert.ok(!hidden(), `${id} must be able to open after mount`);
+  }
+  assert.ok(!toggleHidden(), 'show the mounted panel toggle');
+  assert.ok(!masksOff(), 'the mounted sidebar keeps its scroll-driven fade');
+});
+
 function createMediaQuery(initialMatches = false) {
   const listeners = new Set();
   return {

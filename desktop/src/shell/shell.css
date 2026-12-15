@@ -33,6 +33,17 @@
   display: none;
 }
 
+/* Keep icon slots in place, but don't expose empty controls or paint the
+   sidebar mask before mountShellLayout syncs the first drawer state. */
+.desktop-layout:not([data-sidebar-mode]) .desktop-icon-action {
+  visibility: hidden;
+}
+
+.desktop-layout:not([data-sidebar-mode]) .desktop-sidebar-scroll {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .desktop-shell-backdrop {
   position: fixed;
   inset: 0;
@@ -191,6 +202,10 @@
   align-items: center;
   flex: none;
   color: var(--ds-ink-3);
+}
+
+.desktop-nav-row > [data-icon]:empty {
+  inline-size: var(--ds-icon-md);
 }
 
 .desktop-nav-row:is(:hover:not(:disabled), [aria-current="page"]) > [data-icon] {
@@ -1517,6 +1532,11 @@ details[open] > summary > .shell-wf-chevron {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Match the initial closed drawer until mountShellLayout sets the modes. */
+  .desktop-app .desktop-layout:not([data-panel-mode]) > .desktop-right-panel {
+    display: none;
+  }
+
   .desktop-app .desktop-right-panel {
     position: fixed;
     inset: 0 0 0 auto;
@@ -1532,6 +1552,10 @@ details[open] > summary > .shell-wf-chevron {
   .desktop-app .desktop-layout[data-sidebar="open"][data-panel="open"],
   .desktop-app .desktop-layout[data-sidebar="open"][data-panel="closed"] {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .desktop-app .desktop-layout:not([data-sidebar-mode]) > .desktop-sidebar {
+    display: none;
   }
 
   .desktop-app .desktop-sidebar {
