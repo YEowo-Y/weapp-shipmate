@@ -1064,6 +1064,76 @@ test('archive transaction failure after a successful pre-save does not mutate th
   assert.ok(find(dialog, 'archive-session')); workspace.destroy();
 });
 
+async function restoredProject({ legacy = false } = {}) {
+  const draftView = { selectionStart: 5, selectionEnd: 5, selectionDirection: 'none', scrollTop: 0 };
+  const viewState = { scrollTop: 708, followLatest: false, readingDetails: false,
+    readingAnchor: null, disclosures: [], guideResults: [],
+    readingPositions: [{ messageId: 'm', key: 'code', top: 0, left: 5 }] };
+  const loaded = { version: 1, currentSessionId: 'session-1', sessionSequence: 1, sessions: [
+    { id: 'session-1', projectId: 'a', title: 'Reading', draft: 'draft',
+      ...(legacy ? { viewState: { scrollTop: 708, followLatest: false } } : { viewState, draftView }),
+      messages: [{ id: 'u', role: 'user', text: 'Question' }, { id: 'm', role: 'assistant', text: 'Saved message' }] },
+  ] };
+  const app = harness({ loaded, projectScoped: true, layout: 'sidebar' });
+  const workspace = await app.mounting;
+  // The real conversation returns fresh objects and fills in missing legacy fields.
+  const chat = workspace.conversation;
+  const { getDraftState, getViewState } = chat;
+  chat.getDraftState = () => ({ ...getDraftState(), draftView: { ...draftView } });
+  chat.getViewState = () => globalThis.structuredClone({ ...viewState, ...getViewState() });
+  return { app, workspace, chat };
+}
+
+test('only the first unchanged restore scroll shares the initial project check', async () => {
+  for (const order of ['before', 'during', 'after']) {
+    const { app, workspace } = await restoredProject();
+    workspace.setKnownProjects(['a']);
+    if (order === 'before') { app.args.scroll.fire('scroll'); await tick(); }
+    const pending = workspace.selectProject('a');
+    if (order === 'during') { await Promise.resolve(); app.args.scroll.fire('scroll'); }
+    assert.equal(await pending, true);
+    if (order === 'after') { app.args.scroll.fire('scroll'); await tick(); }
+    assert.equal(app.writes.length, 1, order);
+    app.args.scroll.fire('scroll'); await tick();
+    assert.equal(app.writes.length, 2, 'subsequent same-position events still check the store');
+    workspace.destroy();
+  }
+});
+
+test('the initial scroll still saves legacy defaults and changes inside the reader or composer', async () => {
+  for (const change of ['legacy', 'reader', 'draft', 'selection', 'edit', 'model', 'position']) {
+    const { app, workspace, chat } = await restoredProject({ legacy: change === 'legacy' });
+    const { getDraftState } = chat;
+    if (change === 'reader') chat.restoreViewState({ scrollTop: 708, followLatest: false,
+      readingPositions: [{ messageId: 'm', key: 'code', top: 0, left: 32 }] });
+    if (change === 'draft') app.args.input.value = 'updated without an input event';
+    if (change === 'selection') chat.getDraftState = () => ({ ...getDraftState(), draftView: { selectionStart: 1, selectionEnd: 3 } });
+    if (change === 'edit') chat.getDraftState = () => ({ ...getDraftState(), edit: { messageId: 'u', originalDraft: 'saved' } });
+    if (change === 'model') chat.getModelSelection = () => ({ providerId: 'openai', model: 'other', label: 'Other' });
+    if (change === 'position') chat.restoreViewState({ scrollTop: 620, followLatest: false });
+    app.args.scroll.fire('scroll'); await tick();
+    assert.equal(app.writes.length, 1, change);
+    const saved = app.writes[0].sessions[0];
+    assert.deepEqual(saved.viewState, chat.getViewState());
+    assert.deepEqual(saved.draftView, chat.getDraftState().draftView);
+    assert.deepEqual(saved.edit, chat.getDraftState().edit);
+    assert.equal(saved.draft, chat.getDraftState().draft);
+    assert.deepEqual(saved.modelSelection, chat.getModelSelection());
+    workspace.destroy();
+  }
+});
+
+test('a restored scroll never replaces the initial project revision check', async () => {
+  const { app, workspace } = await restoredProject();
+  workspace.setKnownProjects(['a']);
+  app.advanceRevision();
+  app.args.scroll.fire('scroll'); await tick();
+  assert.equal(await workspace.selectProject('a'), false);
+  assert.equal(app.writes.length, 0);
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  workspace.destroy();
+});
+
 test('only navigation checks and viewport saves opt into conditional writes', async () => {
   const modes = [];
   const app = harness({ projectScoped: true, onSave: options => modes.push(options?.ifChanged === true) });
