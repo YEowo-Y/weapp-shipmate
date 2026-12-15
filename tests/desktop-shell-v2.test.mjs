@@ -435,15 +435,10 @@ test('a closed right panel waits for the first visible layout and preserves the 
       panel.setDrawerMode(false);
       host.firstChild.blur();
     }
-    resolveChunk({ createRightPanelController(root) {
+    resolveChunk({ createRightPanelController(root, _options, initial) {
+      calls.push(initial.drawer, initial.busy, initial.project.project.id, initial.partial.activeTab);
       root.innerHTML = '<button role="tab" aria-selected="true">上线进度</button>';
-      return {
-        setDrawerMode: mode => calls.push(mode),
-        setBusy: busy => calls.push(busy),
-        syncProject: project => calls.push(project.id),
-        update: partial => calls.push(partial.activeTab),
-        destroy() {},
-      };
+      return { destroy() {} };
     } });
     await setImmediate();
     assert.deepEqual(calls, ['load', first === 'drawer', false, 'b', 'evidence']);
