@@ -307,7 +307,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         : '保存失败，当前内容仍在本页。请重试或下载备份；不会覆盖已保存的其他版本。';
     if (returnFocus) input.focus({ preventScroll: true });
   }
+  let initialScrollPending = false;
   function restore() {
+    initialScrollPending = false;
     if (activeDialog?.dataset.kind === 'find' && activeDialog.dataset.sessionId !== currentSessionId) activeDialog.close();
     restoring = true;
     const session = current();
@@ -373,6 +375,9 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     onEvent(event) { conversationOptions.onEvent?.(event); onEvent?.(event); },
   });
   restore();
+  // Project selection checks the stored revision independently of the browser's
+  // delayed scroll event for an already saved, nonzero reading position.
+  initialScrollPending = Boolean(projectScoped && current().viewState?.scrollTop);
   create.disabled = rename.disabled = title.disabled = false;
   if (!temporaryMode) persistence = createSessionPersistence({ store, revision: loaded.revision, getSnapshot: capture, onStatus: saveStatus });
   saveStatus({ state: temporaryMode ? 'error' : 'saved' });
@@ -829,7 +834,15 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   // Restoring a viewport can emit a scroll after commit. A real move needs no comparison.
   bind(scroll, 'scroll', () => {
     const session = current();
+    const initialScroll = initialScrollPending;
+    initialScrollPending = false;
     const unchangedTop = scroll.scrollTop === session.viewState?.scrollTop;
+    if (initialScroll && unchangedTop && sameStoredValue(session.viewState, conversation.getViewState())) {
+      const { draft, draftView, edit } = conversation.getDraftState();
+      if (draft === session.draft && sameStoredValue(draftView, session.draftView)
+        && sameStoredValue(edit, session.edit ?? null)
+        && sameStoredValue(conversation.getModelSelection(), session.modelSelection ?? null)) return;
+    }
     // The follow scroll event can arrive while this frame's snapshot is still being
     // written. An equal offset alone would miss changes inside code or tool readers.
     if (unchangedTop && session.viewState?.followLatest && session.messages.at(-1)?.status === 'streaming'
