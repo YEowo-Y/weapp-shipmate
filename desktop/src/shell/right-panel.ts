@@ -1,6 +1,6 @@
 import type { Artifact, Project } from '../projects';
-import type { RightPanelHostOptions } from './right-panel-renderer';
-import { hasPanelBridge, readPanelProgress, type PanelProgressRead } from './right-panel-progress';
+import type { RightPanelHostOptions, RightPanelInitial } from './right-panel-renderer';
+import { hasPanelBridge, readPanelProgress } from './right-panel-progress';
 import type { PreflightEvidence, RightPanelSnapshot, RightPanelTabId } from './right-panel-types';
 
 export type RightPanelOptions = RightPanelHostOptions & {
@@ -33,11 +33,7 @@ export function mountRightPanel(
   let disposed = false;
   let controller: ReturnType<Awaited<ReturnType<typeof loadRenderer>>['createRightPanelController']> | undefined;
   let loading: Promise<void> | undefined;
-  let queuedPartial: Partial<RightPanelSnapshot> | undefined;
-  let queuedArtifact: { artifact: Artifact | null; preflightEvidence?: PreflightEvidence } | undefined;
-  let queuedProject: { project: Project | null; summary?: string | null; progress?: PanelProgressRead } | undefined;
-  let queuedDrawer: boolean | undefined;
-  let queuedBusy: boolean | undefined;
+  let pending: RightPanelInitial = {};
   const visible = () => !host.closest('.desktop-layout[data-panel="closed"]');
   let deferred = !visible();
 
@@ -48,7 +44,7 @@ export function mountRightPanel(
   function selectPendingTab(event: MouseEvent) {
     const id = (event.target as Element).closest('[role="tab"]')?.id;
     const activeTab = (['release', 'evidence', 'changes', 'devtools'] as const).find(tab => id === `shell-init-tab-${tab}`);
-    if (activeTab) queuedPartial = { ...queuedPartial, activeTab };
+    if (activeTab) pending.partial = { ...pending.partial, activeTab };
   }
 
   function showFallback(failed: boolean) {
@@ -91,18 +87,8 @@ export function mountRightPanel(
         const restoreFocus = panelFocused();
         host!.removeAttribute('aria-busy');
         host!.replaceChildren();
-        controller = mod.createRightPanelController(host!, options);
-        if (queuedDrawer !== undefined) controller.setDrawerMode(queuedDrawer);
-        if (queuedBusy !== undefined) controller.setBusy(queuedBusy);
-        if (queuedProject) {
-          controller.syncProject(queuedProject.project, queuedProject.summary, queuedProject.progress);
-          queuedProject = undefined;
-        }
-        if (queuedArtifact) {
-          controller.setArtifact(queuedArtifact.artifact, queuedArtifact.preflightEvidence);
-          queuedArtifact = undefined;
-        }
-        if (queuedPartial !== undefined) controller.update(queuedPartial);
+        controller = mod.createRightPanelController(host!, options, pending);
+        pending = {};
         if (restoreFocus) host!.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
       } catch {
         if (!disposed) showFallback(true);
@@ -119,36 +105,38 @@ export function mountRightPanel(
   return {
     update(partial: Partial<RightPanelSnapshot>) {
       if (controller) controller.update(partial);
-      else queuedPartial = { ...queuedPartial, ...partial };
+      else pending.partial = { ...pending.partial, ...partial };
     },
     selectTab(tab: RightPanelTabId) {
       if (controller) controller.selectTab(tab);
-      else queuedPartial = { ...queuedPartial, activeTab: tab };
+      else pending.partial = { ...pending.partial, activeTab: tab };
     },
     setArtifact(artifact: Artifact | null, preflightEvidence?: PreflightEvidence) {
       if (disposed) return;
       if (controller) controller.setArtifact(artifact, preflightEvidence);
-      else if (!artifact || !queuedProject || artifact.projectId === (queuedProject.project?.id ?? null)) {
-        queuedArtifact = { artifact, preflightEvidence };
+      else if (!artifact || !pending.project || artifact.projectId === (pending.project.project?.id ?? null)) {
+        pending.artifact = { artifact, preflightEvidence };
       }
     },
     syncProject(project: Project | null, summary?: string | null) {
       if (disposed) return;
       if (controller) controller.syncProject(project, summary);
       else {
-        if (queuedArtifact?.artifact && queuedArtifact.artifact.projectId !== (project?.id ?? null)) {
-          queuedArtifact = undefined;
+        if (pending.artifact?.artifact && pending.artifact.artifact.projectId !== (project?.id ?? null)) {
+          pending.artifact = undefined;
         }
-        queuedProject = { project, summary };
+        pending.project = { project, summary };
         const badge = host.ownerDocument.getElementById('desktop-workflow-progress');
         if (!badge) return;
         badge.textContent = '';
         // Keep progress independent of a pending or failed renderer import.
         if (project && hasPanelBridge(host, options.invoke)) {
           const progress = readPanelProgress(options.invoke, project.id);
-          queuedProject.progress = progress;
-          void progress.then(({ completedCount, model }) => {
-            if (!disposed && queuedProject?.progress === progress) badge.textContent = `${completedCount}/${model.stages.length}`;
+          pending.project.progress = progress;
+          void progress.then(result => {
+            if (disposed || pending.project?.progress !== progress) return;
+            pending.project.progress = result;
+            badge.textContent = `${result.completedCount}/${result.model.stages.length}`;
           }, () => { /* Opening the panel exposes the error and its retry action. */ });
         }
       }
@@ -156,7 +144,7 @@ export function mountRightPanel(
     setDrawerMode(isDrawer: boolean) {
       if (controller) controller.setDrawerMode(isDrawer);
       else {
-        queuedDrawer = isDrawer;
+        pending.drawer = isDrawer;
         if (deferred && visible()) {
           deferred = false;
           void ensureLoaded();
@@ -165,7 +153,7 @@ export function mountRightPanel(
     },
     setBusy(isBusy: boolean) {
       if (controller) controller.setBusy(isBusy);
-      else queuedBusy = isBusy;
+      else pending.busy = isBusy;
     },
     canClose(): boolean {
       return controller ? controller.canClose() : true;
@@ -176,8 +164,7 @@ export function mountRightPanel(
     destroy() {
       disposed = true;
       host.removeEventListener('click', selectPendingTab);
-      queuedProject = undefined;
-      queuedArtifact = undefined;
+      pending = {};
       controller?.destroy();
       controller = undefined;
     },
