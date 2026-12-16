@@ -406,6 +406,14 @@
   }
   .desktop-app [data-scroll-fade="y"] { animation-name: sf-top-in, sf-bottom-out; animation-timeline: scroll(self block), scroll(self block); }
   .desktop-app [data-scroll-fade="x"] { animation-name: sf-left-in, sf-right-out; animation-timeline: scroll(self inline), scroll(self inline); }
+  /* An opaque gradient still costs a full mask layer. Read the live edge
+     lengths here so scrolling and resizing keep the original feather. */
+  @supports (mask-image: if(style(--sf-top: 0px): none)) {
+    .desktop-app [data-scroll-fade] {
+      mask-image: if(style(--sf-top: 0px) and style(--sf-bottom: 0px)
+        and style(--sf-left: 0px) and style(--sf-right: 0px): none; else: var(--sf-mask));
+    }
+  }
 }
 /* Keyboard focus rings on a faded scroller must stay fully visible. */
 .desktop-app [data-scroll-fade]:focus-visible { -webkit-mask-image: none; mask-image: none; }
