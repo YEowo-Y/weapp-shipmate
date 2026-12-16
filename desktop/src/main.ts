@@ -107,6 +107,13 @@ async function stopTool() {
   await run.stopPromise;
 }
 
+function homeCheckLabel() {
+  if (busy) return activeRun ? '查看执行状态' : '项目工具';
+  if (!dir) return '配置预检';
+  if (projects?.getActive()?.directoryAvailable === false) return '重选目录';
+  return lastSuccessful?.artifact.kind === 'check' ? '重新预检' : '开始预检';
+}
+
 function updateCopyControl() {
   $<HTMLButtonElement>("#copy-report").disabled = busy || copying || !lastSuccessful;
   $<HTMLButtonElement>("#save-report").disabled = busy || !lastSuccessful || !sessions;
@@ -119,11 +126,13 @@ function updateCopyControl() {
     if (control) control.disabled = busy || !lastSuccessful;
   }
   const summary = $("#home-report-summary");
-  if (summary) summary.textContent = lastSuccessful
+  const summaryText = lastSuccessful
     ? `已保存的${lastSuccessful.type}报告。${busy ? "正在运行工具，暂不可打开。" : "可查看、复制或加入当前会话。"}`
     : "尚未生成报告。运行工具后，可阅读并加入当前会话。";
+  if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
   const nextAction = $('#start-check-label');
-  if (nextAction) nextAction.textContent = busy ? '查看执行状态' : !dir ? '配置预检' : projects?.getActive()?.directoryAvailable === false ? '重新定位项目' : lastSuccessful?.artifact.kind === 'check' ? '重新预检' : '开始预检';
+  const label = homeCheckLabel();
+  if (nextAction && nextAction.textContent !== label) nextAction.textContent = label;
 }
 
 function resetCopy() {
