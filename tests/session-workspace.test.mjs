@@ -967,6 +967,26 @@ test('sidebar keeps row identity and focus during streaming and updates automati
   workspace.destroy();
 });
 
+test('the sidebar marks only pending history reads as busy, including retries', async () => {
+  const app = harness({ layout: 'sidebar', loadError: true });
+  const recent = flatten(app.host).find(item => item.className === 'session-workspace__recent');
+  assert.equal(recent['aria-busy'], 'true');
+  await tick();
+  assert.equal(recent['aria-busy'], 'false');
+  app.setLoadError(false);
+  let finishRetry;
+  const load = app.store.load;
+  app.store.load = () => new Promise(resolve => { finishRetry = () => resolve(load()); });
+  find(app.host, 'retry').click();
+  await tick();
+  assert.equal(recent['aria-busy'], 'true');
+  finishRetry();
+  const workspace = await app.mounting;
+  assert.equal(recent['aria-busy'], 'false');
+  assert.ok(find(recent, 'recent-session'));
+  workspace.destroy();
+});
+
 test('toolbar remains the default and sidebar read failures retain recovery controls', async () => {
   const app = harness(); const workspace = await app.mounting;
   assert.equal(app.host.children[0].className, 'session-workspace');

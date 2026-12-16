@@ -25,12 +25,26 @@
   width:100%; max-width:var(--conversation-reading-width); margin:0 auto;
   padding:var(--cds-composer-padding); gap:var(--cds-composer-gap);
   border:0; border-radius:var(--cds-radius-composer);
+  /* Draw the hairline inside the box without a second shadow or a layout change. */
+  outline:1px solid var(--ds-hairline); outline-offset:-1px;
   box-shadow:var(--cds-shadow-composer);
-  transition:box-shadow var(--cds-dur-base) var(--ease);
+  transition:box-shadow var(--cds-dur-base) var(--ease), outline-color var(--cds-dur-base) var(--ease);
 }
-#desktopComposer .agent-composer:hover { box-shadow:var(--cds-shadow-composer-hover); }
-#desktopComposer .agent-composer:focus-within { box-shadow:var(--cds-shadow-composer-hover); }
-#desktopComposer .agent-composer:has(.agent-composer__input:focus-visible) { outline:2px solid var(--ds-ink-3); outline-offset:-2px; }
+#desktopComposer .agent-composer:is(:hover, :focus-within) {
+  box-shadow:var(--cds-shadow-composer-hover);
+  outline-color:var(--ds-hairline-strong);
+}
+/* Keep this at the same specificity as the forced-colors focus rule. */
+#desktopComposer .agent-composer:has(:where(.agent-composer__input):focus-visible) {
+  outline:2px solid var(--ds-ink-3); outline-offset:-2px;
+  transition-property:box-shadow;
+}
+@supports not selector(:has(*)) {
+  #desktopComposer .agent-composer:focus-within {
+    outline:2px solid var(--ds-ink-3); outline-offset:-2px;
+    transition-property:box-shadow;
+  }
+}
 #desktopComposer .agent-composer__input { min-height:var(--cds-composer-input-min); padding:0; font-size:var(--ds-text-input); line-height:1.4; }
 #desktopComposer .agent-composer__permission { display:none; }
 #desktopComposer .agent-composer :is(.agent-composer__add, .agent-composer__model, .agent-composer__send) { height:var(--cds-button-icon-size); min-height:var(--cds-button-icon-size); }
@@ -48,9 +62,8 @@
   #desktopComposer .agent-composer :is(.agent-composer__add, .agent-composer__send) { width:44px; }
 }
 @media (forced-colors:active) {
-  #desktopComposer .agent-composer { border:1px solid CanvasText; }
-  #desktopComposer .agent-composer:focus-within,
-  #desktopComposer .agent-composer:has(.agent-composer__input:focus-visible) { outline:2px solid Highlight; outline-offset:2px; }
+  #desktopComposer .agent-composer { border:1px solid CanvasText; outline:none; transition:none; }
+  #desktopComposer .agent-composer:focus-within { outline:2px solid Highlight; outline-offset:2px; }
   .desktop-conversation .msg--user .msg__text { outline:1px solid CanvasText; }
 }
 @media (prefers-reduced-motion:reduce) {

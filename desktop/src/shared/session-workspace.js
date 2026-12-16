@@ -153,8 +153,13 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   }
   let loaded, restoreInputFocus = false;
   for (;;) {
-    try { loaded = await store.load(); break; }
-    catch {
+    recent?.setAttribute('aria-busy', 'true');
+    try {
+      loaded = await store.load();
+      recent?.setAttribute('aria-busy', 'false');
+      break;
+    } catch {
+      recent?.setAttribute('aria-busy', 'false');
       saved.textContent = '历史暂不可用'; notice.hidden = false;
       noticeText.textContent = '无法读取历史。原记录未被覆盖；可重试，或临时使用本页。';
       retry.hidden = temporary.hidden = false; backup.hidden = reload.hidden = true;
