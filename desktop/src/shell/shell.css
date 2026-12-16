@@ -44,6 +44,12 @@
   mask-image: none;
 }
 
+/* History rows change the scroll range. Wait for the read before painting its fades. */
+.desktop-sidebar-scroll:has(.session-workspace__recent[aria-busy="true"]) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .desktop-shell-backdrop {
   position: fixed;
   inset: 0;
