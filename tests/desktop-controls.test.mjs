@@ -816,6 +816,29 @@ desktopTest('preferences route uses the single source-status dialog without star
 });
 
 
+desktopTest('pending project data and a running check have distinct home actions', async () => {
+  const opened = [];
+  const app = harness({ tools: { open: (...args) => opened.push(args) }, projectReady: false });
+  app.projectOptions().onPending(true);
+  assert.equal(app.node('start-check-label').textContent, '项目工具');
+  await app.click('start-check');
+  assert.deepEqual(opened, [[app.node('start-check'), undefined]]);
+
+  const writes = [];
+  for (const id of ['start-check-label', 'home-report-summary']) {
+    const node = app.node(id);
+    let text = node.textContent;
+    Object.defineProperty(node, 'textContent', {
+      get: () => text,
+      set(value) { writes.push(id); text = value; },
+    });
+  }
+  app.projectOptions().onPending(true);
+  assert.deepEqual(writes, [], 'refreshing the same state should keep both text nodes');
+  app.projectOptions().onPending(false);
+  assert.equal(app.node('start-check-label').textContent, '配置预检');
+});
+
 desktopTest('home preflight runs once, opens progress during a run and routes an unavailable directory to recovery', async () => {
   const opened = [], commands = [], first = deferred();
   const app = harness({
@@ -847,6 +870,7 @@ desktopTest('home preflight runs once, opens progress during a run and routes an
   assert.equal(app.node('report').textContent, 'second report');
   app.selectProject({ id: 'p1', name: 'Project', directory: 'C:/missing', directoryAvailable: false, subject: 'enterprise' });
   assert.match(app.node('home-project-summary').textContent, /目录不可用/);
+  assert.equal(app.node('start-check-label').textContent, '重选目录');
   await app.click('start-check');
   assert.equal(opened.at(-1)[1], app.node('pick-btn'));
   await app.click('home-project-manage');
