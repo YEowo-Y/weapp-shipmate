@@ -65,6 +65,40 @@ test('F00 tokens, CSS & DESIGN.md: layout widths, dropdown tokens, explicit anch
   assert.match(designLines[39] ?? '', /750 kB.*250 kB/, 'DESIGN.md line 40 must describe lazy-loaded right panel startup budget');
 });
 
+test('desktop composer separates elevation, hairline and keyboard focus', t => {
+  const page = new JSDOM('<style></style>');
+  t.after(() => page.window.close());
+  const style = page.window.document.querySelector('style');
+  style.textContent = readRepoFile('desktop/src/shared/components/vendor/open-claude-ui/tokens.css') + readRepoFile('desktop/src/styles.css');
+  const rules = [...style.sheet.cssRules];
+  const rule = (selector, group = rules) => {
+    const match = [...group].find(item => item.selectorText === selector);
+    assert.ok(match, selector);
+    return match.style;
+  };
+  for (const theme of ['light', 'dark']) {
+    const palette = rule('.desktop-app[data-theme="' + theme + '"]');
+    for (const name of ['--cds-shadow-composer', '--cds-shadow-composer-hover']) {
+      const shadow = palette.getPropertyValue(name);
+      assert.match(shadow, /\b[1-9]\d*px\s+rgb\(/u, theme + ' ' + name);
+      assert.doesNotMatch(shadow, /\binset\b/u, 'do not paint the hairline twice');
+    }
+  }
+  const box = '#desktopComposer .agent-composer';
+  assert.equal(rule(box).outline, '1px solid var(--ds-hairline)');
+  assert.equal(rule(box)['outline-offset'], '-1px');
+  const hover = rule(box + ':is(:hover, :focus-within)');
+  assert.equal(hover['outline-color'], 'var(--ds-hairline-strong)');
+  assert.equal(hover['box-shadow'], 'var(--cds-shadow-composer-hover)');
+  const focus = rule(box + ':has(:where(.agent-composer__input):focus-visible)');
+  assert.equal(focus.outline, '2px solid var(--ds-ink-3)');
+  const fallback = rules.find(item => item.conditionText?.includes('not selector(:has('));
+  assert.equal(rule(box + ':focus-within', fallback.cssRules).outline, focus.outline);
+  const forced = rules.find(item => item.conditionText?.includes('forced-colors')).cssRules;
+  assert.equal(rule(box, forced).border, '1px solid CanvasText');
+  assert.equal(rule(box + ':focus-within', forced).outline, '2px solid Highlight');
+});
+
 test('F00 scroll fades: only skip the mask when all four animated edges are zero', t => {
   const page = new JSDOM('<style></style>');
   t.after(() => page.window.close());
@@ -237,6 +271,13 @@ test('F00 first paint: match closed drawers and reserve sidebar icons until the 
   }
   assert.ok(!toggleHidden(), 'show the mounted panel toggle');
   assert.ok(!masksOff(), 'the mounted sidebar keeps its scroll-driven fade');
+  const recent = document.createElement('div');
+  recent.className = 'session-workspace__recent';
+  document.getElementById('sessionHost').append(recent);
+  recent.setAttribute('aria-busy', 'true');
+  assert.ok(masksOff(), 'skip the mask while reading the history');
+  recent.setAttribute('aria-busy', 'false');
+  assert.ok(!masksOff(), 'restore the fade once the read settles');
 });
 
 function createMediaQuery(initialMatches = false) {
