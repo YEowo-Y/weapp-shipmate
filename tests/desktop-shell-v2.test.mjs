@@ -65,6 +65,24 @@ test('F00 tokens, CSS & DESIGN.md: layout widths, dropdown tokens, explicit anch
   assert.match(designLines[39] ?? '', /750 kB.*250 kB/, 'DESIGN.md line 40 must describe lazy-loaded right panel startup budget');
 });
 
+test('F00 scroll fades: only skip the mask when all four animated edges are zero', t => {
+  const page = new JSDOM('<style></style>');
+  t.after(() => page.window.close());
+  const style = page.window.document.querySelector('style');
+  style.textContent = readRepoFile('desktop/src/product-polish.css');
+  const timeline = [...style.sheet.cssRules].find(rule => rule.conditionText?.includes('animation-timeline: scroll(self block)'));
+  const scroller = rule => rule.selectorText === '.desktop-app [data-scroll-fade]';
+  const rules = [...timeline.cssRules];
+  const fallback = rules.find(scroller);
+  assert.equal(fallback.style['mask-image'], 'var(--sf-mask)', 'keep the fallback for engines without CSS if()');
+  const conditional = rules.find(rule => rule.conditionText?.includes('mask-image: if('));
+  assert.ok(conditional, 'gate the optimization on native CSS conditionals');
+  assert.ok(rules.indexOf(conditional) > rules.indexOf(fallback), 'the conditional mask must win the cascade');
+  const edges = ['top', 'bottom', 'left', 'right'].map(edge => `style(--sf-${edge}: 0px)`);
+  const mask = [...conditional.cssRules].find(scroller).style['mask-image'];
+  assert.equal(mask.replace(/\s+/g, ' '), `if(${edges.join(' and ')}: none; else: var(--sf-mask))`);
+});
+
 test('F00 HTML contract: desktop/index.html implements every docs/25 §6.1 entry without adding Web Awesome tags', () => {
   const html = readRepoFile('desktop/index.html');
   const dom = new JSDOM(html);
