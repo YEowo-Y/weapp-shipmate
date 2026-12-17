@@ -124,7 +124,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--ds-space-3) 10px var(--ds-space-4);
+  padding: var(--ds-space-2) 10px;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: var(--ds-scrollbar) transparent;
@@ -144,7 +144,7 @@
 .desktop-nav-group-header {
   display: flex;
   align-items: center;
-  min-height: var(--ds-control-xs);
+  min-height: var(--ds-space-6);
   padding: 0 0 0 10px;
   color: var(--ds-ink-3);
   font-size: var(--ds-text-caption);
@@ -254,6 +254,16 @@
 .desktop-sidebar-scroll #sessionHost > .session-workspace--sidebar {
   min-height: 0;
   height: auto;
+}
+
+/* Reserve one row and the workspace gap until renderFolders moves the list
+   into its project. The shared 48px minimum can trigger a transient scrollbar. */
+.desktop-sidebar-scroll #sessionHost:empty {
+  min-height: calc(var(--ds-control-sm) + var(--ds-space-1));
+}
+
+.desktop-sidebar-scroll .session-workspace--sidebar > .session-workspace__recent {
+  min-height: var(--ds-control-sm);
 }
 
 /* Top bar already exposes #desktop-new-session and #desktop-search-open; hide duplicate inline workspace buttons */
