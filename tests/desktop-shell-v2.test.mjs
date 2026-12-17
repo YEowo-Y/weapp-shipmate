@@ -271,13 +271,29 @@ test('F00 first paint: match closed drawers and reserve sidebar icons until the 
   }
   assert.ok(!toggleHidden(), 'show the mounted panel toggle');
   assert.ok(!masksOff(), 'the mounted sidebar keeps its scroll-driven fade');
+  const host = document.getElementById('sessionHost');
+  const reserve = rules.find(rule => rule.style?.['min-height'] === 'calc(var(--ds-control-sm) + var(--ds-space-1))' && host.matches(rule.selectorText));
+  assert.ok(reserve, 'reserve one session row and the workspace gap before mount');
+  const workspace = document.createElement('div');
+  workspace.className = 'session-workspace--sidebar';
+  host.append(workspace);
+  assert.ok(!host.matches(reserve.selectorText), 'the mounted workspace sizes itself');
   const recent = document.createElement('div');
   recent.className = 'session-workspace__recent';
-  document.getElementById('sessionHost').append(recent);
+  workspace.append(recent);
   recent.setAttribute('aria-busy', 'true');
   assert.ok(masksOff(), 'skip the mask while reading the history');
+  const row = rules.find(rule => rule.style?.['min-height'] === 'var(--ds-control-sm)' && recent.matches(rule.selectorText));
+  assert.ok(row, 'keep the pending list at one row');
   recent.setAttribute('aria-busy', 'false');
   assert.ok(!masksOff(), 'restore the fade once the read settles');
+  recent.append(document.createElement('button'));
+  assert.ok(recent.matches(row.selectorText), 'history can arrive before the project folders');
+  const folder = document.createElement('div');
+  folder.className = 'project-folder';
+  workspace.append(folder);
+  folder.append(recent);
+  assert.ok(!recent.matches(row.selectorText), 'the project folder owns the final list size');
 });
 
 function createMediaQuery(initialMatches = false) {
