@@ -43,6 +43,7 @@ function submission(events, fcp) {
 function checkThreads(events) {
   const ends = new Map();
   for (const e of events) {
+    if (!Number.isSafeInteger(e.tid)) throw new TraceError('Missing or invalid GPU thread ID');
     if (e.ts < ends.get(e.tid)) throw new TraceError('Unexpected same-thread overlap');
     ends.set(e.tid, e.ts + e.dur);
   }
@@ -58,6 +59,31 @@ function duration(spans, start, end) {
     cursor = Math.max(cursor, stop);
   }
   return elapsed;
+}
+
+// Only attribute a compiler slice to its enclosing quad initialization on
+// the same GPU-process thread. Concurrent work can overlap both raster and
+// compositor work. Neither overlap measures time spent waiting for a shader.
+function quadTiming(slices, gpu, raster, compiles, start, end) {
+  const inFrame = e => e.ts < end && e.ts + e.dur > start;
+  const init = slices.filter(e => e.name === 'CreatePipelineAsyncEvent::InitializeImpl'
+    && inFrame(e) && typeof e.args?.label === 'string' && /\bPerEdgeAAQuadRenderStep\b/.test(e.args.label));
+  if (!init.length) return null;
+  checkThreads(init);
+  const nested = compiles.filter(e => inFrame(e) && init.some(p => p.tid === e.tid
+    && p.ts <= e.ts && e.ts + e.dur <= p.ts + p.dur));
+  const paint = slices.filter(e => e.tid === gpu.tid && inFrame(e)
+    && (e.name === 'SkiaOutputSurfaceImplOnGpu::FinishPaintRenderPass'
+      || e.name === 'SkiaOutputSurfaceImplOnGpu::FinishPaintCurrentFrame'));
+  const elapsed = items => duration(items, start, end);
+  const overlap = (a, b) => elapsed(a) + elapsed(b) - elapsed([...a, ...b].sort((x, y) => x.ts - y.ts));
+  return {
+    initCount: init.length,
+    compileCount: nested.length,
+    compileMs: ms(elapsed(nested)),
+    compileInFlushMs: ms(overlap(nested, raster)),
+    initInFinishPaintMs: paint.length ? ms(overlap(init, paint)) : null,
+  };
 }
 
 export function measureFirstFrame(events) {
@@ -115,6 +141,7 @@ export function measureFirstFrame(events) {
       flushMs: ms(flushTime),
       compileInFlushMs: ms(flushTime + compileTime - combined),
       compileCount: count(start, fcp.ts),
+      quad: quadTiming(slices, gpu, raster, compiles, start, fcp.ts),
     },
     firstSecond: {
       flushMs: ms(duration(raster, nav.ts, end)),
