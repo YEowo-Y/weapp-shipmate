@@ -8,6 +8,49 @@ import { createDemoResult } from '../desktop/design-previews/demo-result.js';
 
 const flushLive = () => new Promise(resolve => setImmediate(resolve));
 
+test('project confirmation blocks sends across edits and leaves the current draft ready afterwards', () => {
+  const app = harness([], { recordOnly: true });
+  app.view.setSendBlocked(true);
+  app.input.value = '项目草稿';
+  app.input.dispatch('input');
+  assert.equal(app.sendButton.disabled, true);
+  app.input.dispatch('keydown', { key: 'Enter' });
+  app.sendButton.dispatch('click');
+  assert.equal(app.view.submit().reason, 'busy');
+  assert.equal(app.view.retry().reason, 'busy');
+  assert.equal(app.view.getMessages().length, 0);
+  assert.equal(app.input.value, '项目草稿');
+  app.input.dispatch('compositionstart');
+  app.view.setSendBlocked(false);
+  assert.equal(app.sendButton.disabled, false);
+  app.input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(app.view.getMessages().length, 0);
+  app.input.dispatch('compositionend');
+  app.input.dispatch('keydown', { key: 'Enter' });
+  assert.equal(app.view.getMessages()[0].text, '项目草稿');
+  assert.equal(app.input.value, '');
+  app.view.destroy();
+});
+
+test('a project check permits stopping an existing reply but blocks the next send and regeneration', () => {
+  const app = harness(turns());
+  app.view.submit({ input: 'Current request' });
+  app.input.value = 'Next draft'; app.input.dispatch('input');
+  app.view.setSendBlocked(true);
+  assert.equal(app.sendButton.dataset.mode, 'stop');
+  assert.equal(app.sendButton.disabled, false);
+  app.sendButton.dispatch('click');
+  assert.equal(app.view.controller.isBusy(), false);
+  assert.equal(app.sendButton.disabled, true);
+  app.action('regenerate', 'assistant-a');
+  assert.match(app.status.textContent, /项目/);
+  assert.equal(app.view.controller.isBusy(), false);
+  app.input.value = ''; app.input.dispatch('input');
+  app.view.setSendBlocked(false);
+  assert.equal(app.sendButton.disabled, true);
+  app.view.destroy();
+});
+
 test('deferred session restoration mounts the new messages without first scrolling to the bottom', () => {
   const app = harness([]);
   app.scroll.scrollHeight = 3200;
