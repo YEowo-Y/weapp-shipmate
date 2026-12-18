@@ -769,10 +769,13 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   async function changeProject(projectId, associate) {
     if (!projectScoped || disposed || mutationBusy || temporaryMode ||
         (projectId !== null && (typeof projectId !== 'string' || !projectId.trim() || projectId.length > 256 || !knownProjects?.has(projectId)))) return false;
+    const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
+    const sameProject = projectId === activeProjectId && !needsReconcile;
+    // A late project snapshot can disable and blur an editor already in use.
+    const restoreFocus = sameProject && !associate && doc.activeElement === input;
     setMutationBusy(true);
     try {
-      const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
-      if (projectId === activeProjectId && !needsReconcile) return await flush(!associate);
+      if (sameProject) return await flush(!associate);
       conversation.stop();
       if (!await flush(!associate && !needsReconcile) || disposed) return false;
       const snapshot = normalizeSessionSnapshot(capture());
@@ -801,7 +804,10 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       activeDialog?.close();
       return true;
     } catch { return false; }
-    finally { setMutationBusy(false); }
+    finally {
+      setMutationBusy(false);
+      if (restoreFocus && !disposed && doc.activeElement === doc.body) input.focus({ preventScroll: true });
+    }
   }
   /** @param {string | null} projectId */
   const selectProject = projectId => changeProject(projectId, false);
