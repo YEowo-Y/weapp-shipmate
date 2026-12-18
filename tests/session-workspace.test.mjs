@@ -1247,6 +1247,58 @@ test('project switching preserves A/B drafts, remembers sessions after reload an
   workspace.destroy(); restored.destroy();
 });
 
+test('same-project confirmation restores the focused editor after unlocking without scrolling', async () => {
+  const app = harness({ projectScoped: true, layout: 'sidebar' });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a']);
+  await workspace.selectProject('a');
+  const { input, sendButton } = app.args;
+  input.value = '草稿';
+  input.focus();
+  const pending = workspace.selectProject('a');
+  assert.equal(input.disabled, true);
+  assert.equal(sendButton.disabled, true);
+  app.doc.activeElement = app.doc.body; // WebView2 blurs a disabled textarea.
+  input.focus = options => {
+    assert.equal(input.disabled, false);
+    assert.equal(options.preventScroll, true);
+    app.doc.activeElement = input;
+  };
+  assert.equal(await pending, true);
+  assert.ok(app.doc.activeElement === input);
+  assert.equal(app.writes.at(-1).sessions[0].draft, '草稿');
+  workspace.destroy();
+});
+
+test('confirming the initial unassigned project leaves an unfocused editor alone', async () => {
+  const app = harness({ projectScoped: true });
+  const workspace = await app.mounting;
+  app.doc.activeElement = app.doc.body;
+  assert.equal(await workspace.selectProject(null), true);
+  assert.ok(app.doc.activeElement === app.doc.body);
+  workspace.destroy();
+});
+
+test('project confirmation respects a new focus target and does not focus another project', async () => {
+  const app = harness({ projectScoped: true });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  await workspace.selectProject('a');
+  const { input } = app.args;
+  const other = app.doc.createElement('button');
+  input.focus();
+  const pending = workspace.selectProject('a');
+  other.focus();
+  assert.equal(await pending, true);
+  assert.ok(app.doc.activeElement === other);
+  input.focus();
+  const switching = workspace.selectProject('b');
+  app.doc.activeElement = app.doc.body;
+  assert.equal(await switching, true);
+  assert.ok(app.doc.activeElement === app.doc.body);
+  workspace.destroy();
+});
+
 test('same-project reselection persists unsignaled draft and view changes before saving', async () => {
   const app = harness({ projectScoped: true }); const workspace = await app.mounting;
   workspace.setKnownProjects(['a']); await workspace.selectProject('a'); await workspace.flush();
