@@ -631,10 +631,10 @@ window.addEventListener("DOMContentLoaded", () => {
     isBusy: () => busy,
     onPending: setBusy,
     onRegistry: ids => sessionsReady.then(value => { value?.setKnownProjects(ids); }),
-    beforeSelect: async projectId => {
+    beforeSelect: async (projectId, source) => {
       const workspace = await sessionsReady;
       // Native project tools remain available if the independent conversation store failed.
-      return workspace && !workspace.isTemporary() ? workspace.selectProject(projectId) : true;
+      return workspace && !workspace.isTemporary() ? workspace.selectProject(projectId, source) : true;
     },
     associateSession: async projectId => sessions ? sessions.associateCurrentSession(projectId) : false,
     onChange: applyProject,
