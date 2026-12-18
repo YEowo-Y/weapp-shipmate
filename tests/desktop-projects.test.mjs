@@ -65,6 +65,21 @@ function harness({ projects = [project('a'), project('b')], activeProjectId = 'a
   return { controller, calls, changes, shown, reveals, registry, pending, snapshots, node, doc, backupOptions, async fire(id, type = 'click') { for (const fn of node(id).events[type] ?? []) fn({ preventDefault() {} }); for (let i = 0; i < 20; i++) await Promise.resolve(); } };
 }
 
+test('only the first project load marks a selection as startup, even after a failed check', async () => {
+  const selections = [];
+  const app = harness({ beforeSelect: async (id, source) => {
+    selections.push([id, source]);
+    return selections.length > 1;
+  } });
+  await app.controller.ready;
+  assert.equal(app.controller.isReady(), false);
+  await app.fire('project-retry');
+  assert.equal(app.controller.isReady(), true);
+  app.node('desktop-project-select').value = 'b';
+  await app.fire('desktop-project-select', 'change');
+  assert.deepEqual(selections, [['a', 'startup'], ['a', undefined], ['b', undefined]]);
+});
+
 test('project snapshot notifies on rules-only refresh; failure is visible without discarding saved content', async () => {
   let rulesVersion = 'one', failed = false;
   const app = harness({ invoke: cmd => {
@@ -313,7 +328,7 @@ async function archivedSessionHarness(loaded = null) {
   const context = vm.createContext({ createSessionStore: () => store, createSessionPersistence, createIcon, literalSessionQuery, sessionMatch, bindActionMenu,
     normalizeSessionSnapshot: value => normalizeSessionSnapshot(JSON.parse(JSON.stringify(value))),
     createActionButton: (doc, label) => Object.assign(doc.createElement('button'), { textContent: label }),
-    mountConversation(options) { let messages = options.initialMessages; return { stop() {}, destroy() {}, getMessages: () => messages, getDraftState: () => ({ draft: input.value }), getViewState: () => null, getModelSelection: () => null,
+    mountConversation(options) { let messages = options.initialMessages; return { stop() {}, setSendBlocked() {}, destroy() {}, getMessages: () => messages, getDraftState: () => ({ draft: input.value }), getViewState: () => null, getModelSelection: () => null,
       replaceMessages(value) { messages = value; }, setModelSelection() {}, setDraft(value) { input.value = value; }, restoreViewState() {} }; },
   });
   const workspaceSource = readFileSync(new URL('../desktop/src/shared/session-workspace.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*\};\r?\n/gm, '').replace(/export /g, '');
