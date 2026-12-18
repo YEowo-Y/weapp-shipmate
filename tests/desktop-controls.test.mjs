@@ -2,20 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createPreviewDocument } from './helpers/preview-dom.mjs';
 import { renderMessageText } from '../desktop/design-previews/components/message-markdown.js';
 
+const { Event, EventTarget } = globalThis;
 const requireDesktop = createRequire(new URL('../desktop/package.json', import.meta.url));
 let ts;
 try { ts = requireDesktop('typescript'); } catch { /* Desktop dependencies are optional for CLI users. */ }
 const desktopTest = (name, fn) => test(name, { skip: !ts && 'Run npm install in desktop to test the desktop entrypoint' }, fn);
 
-function harness({ open = async () => null, invoke = async () => 'report', writeText = async () => {}, sessions = null, bridgeAvailable = true, tools = { open() {} }, explain = { open() {} }, navigation = false, workspaceClose = () => true, projectReady = true, rulesVersion = '{}' } = {}) {
+function harness({ open = async () => null, invoke = async () => 'report', writeText = async () => {}, sessions = null, bridgeAvailable = true, tools = { open() {} }, explain = { open() {} }, navigation = false, workspaceClose = () => true, projectReady = true, rulesVersion = '{}', startup, projectLoad = Promise.resolve(true) } = {}) {
   if (sessions && !sessions.isTemporary) sessions.isTemporary = () => false;
   const nodes = new Map(), scheduled = [];
   const previewDocument = createPreviewDocument();
-  const document = { activeElement: null, querySelector: selector => nodes.get(selector), querySelectorAll: () => [],
+  const document = { visibilityState: startup?.visibilityState, activeElement: null, querySelector: selector => nodes.get(selector), querySelectorAll: () => [],
     addEventListener() {}, removeEventListener() {},
     createElement(tag) {
       const element = previewDocument.createElement(tag); element.listeners = {};
@@ -23,7 +25,7 @@ function harness({ open = async () => null, invoke = async () => 'report', write
       element.click = () => element.listeners.click?.(); return element;
     },
   };
-  for (const id of ['stop-tool', 'pick-btn', 'check-btn', 'guide-btn', 'subject', 'status', 'dir', 'report', 'report-title', 'report-note', 'copy-report', 'copy-status', 'handoff-report', 'read-report', 'repair-report', 'desktop-repair-history', 'save-report', 'start-check', 'start-check-label', 'start-guide', 'start-explain', 'home-report', 'home-report-summary', 'home-results', 'desktop-results-open', 'desktop-menu-report', 'home-project-name', 'home-project-summary', 'home-project-manage', 'desktop-preferences-open', 'desktopMessages', 'desktop-materials-open', 'desktop-memory-open', 'desktop-sources-open', 'desktop-maintenance-open', 'desktop-maintenance-count', 'sessionHost']) {
+  for (const id of ['stop-tool', 'pick-btn', 'check-btn', 'guide-btn', 'subject', 'status', 'dir', 'report', 'report-title', 'report-note', 'copy-report', 'copy-status', 'handoff-report', 'read-report', 'repair-report', 'desktop-repair-history', 'save-report', 'start-check', 'start-check-label', 'start-guide', 'start-explain', 'home-report', 'home-report-summary', 'home-results', 'desktop-results-open', 'desktop-menu-report', 'home-project-name', 'home-project-summary', 'home-project-manage', 'desktop-preferences-open', 'desktopMessages', 'desktop-materials-open', 'desktop-memory-open', 'desktop-new-session', 'desktop-search-open', 'desktop-archived-open', 'desktop-sources-open', 'desktop-maintenance-open', 'desktop-maintenance-count', 'sessionHost']) {
     nodes.set(`#${id}`, Object.assign(id === 'report' ? createPreviewDocument().createElement('div') : {}, {
       disabled: id === 'check-btn', value: 'personal', textContent: '', className: '',
       scrollTop: 0, scrollLeft: 0, attributes: {}, listeners: {},
@@ -67,7 +69,7 @@ function harness({ open = async () => null, invoke = async () => 'report', write
   const panel = name => ({ element: document.createElement('section'), open() { integration.settingsCalls.push(`${name}Open`); }, close() { integration.settingsCalls.push(`${name}Close`); }, canClose: () => true });
   const maintenance = { element: document.createElement('section'), select: async () => { integration.selects++; }, refresh: async () => {}, canClose: () => true, destroy() {} };
   const projects = {
-    ready: Promise.resolve(), isReady: () => projectReady, getActive: () => project, getActiveId: () => project?.id ?? null, getRulesVersion: () => rulesVersion,
+    ready: projectLoad, isReady: () => projectReady, getActive: () => project, getActiveId: () => project?.id ?? null, getRulesVersion: () => rulesVersion,
     results: { open(anchor) { integration.resultsOpens.push(anchor); } },
     settings: panel('project'), backupSettings: panel('backup'), getSnapshot: () => ({ projects: project ? [project] : [] }),
     refresh: async () => { integration.refreshes++; return true; }, setBusy() {}, openManager: () => { integration.projectOpens++; },
@@ -90,9 +92,90 @@ function harness({ open = async () => null, invoke = async () => 'report', write
     return { id: args.runId, runId: args.runId, projectId: args.projectId, kind: args.kind, title: args.kind === 'check' ? '代码预检' : '流程导航', markdown: result, createdAt: Date.now(), projectRevision: project?.revision ?? null, toolVersion: 'test', rulesVersion: '{}', inputSummary: '本地测试' };
   };
   if (!explain.reset) explain.reset = () => {};
-  vm.runInNewContext(script, { attachFloatingSurface: () => () => {}, mountRightPanel: options => { integration.rightPanel = options; return { update() {}, selectTab() {}, setArtifact(artifact, evidence) { integration.panelArtifact = { artifact, evidence }; }, syncProject() {}, setDrawerMode() {}, destroy() {} }; }, mountWorkspacePages: () => ({ close: workspaceClose, open: () => true, destroy() {} }), bindApplicationShortcuts: options => { integration.shortcuts = options; return () => {}; }, crypto: { randomUUID: () => 'test-run-' + (++harness.runSequence) }, document, open, getVersion: async () => 'desktop-test', corePackage: { version: 'core-test' }, openUrl() {}, mountSystemNotifications: options => { notificationOptions = options; return { element: null, open() {}, close() {}, destroy() {} }; }, mountScrollFades: () => () => {}, invoke: nativeInvoke, renderMessageText, mountProjects: options => { projectOptions = options; return projects; }, createProjectExplain: options => { integration.nativeExplain = options; return { query() {} }; }, mountProjectMaintenance: options => { maintenanceOptions = options; return maintenance; }, mountPreferences: options => { preferencesOptions = options; return { open(anchor, section) { integration.preferenceOpens.push(anchor); integration.preferenceSections.push(section); }, close() { integration.preferenceCloses++; }, destroy() {} }; }, mountSourceFreshness: () => ({ open() { integration.sourceOpens++; }, close() {}, destroy() {} }), mountProjectHealth: options => { healthOptions = options; return ({ open() {}, close() { integration.healthClosed++; }, restoreMaintenance() { integration.maintenanceRestores++; }, refresh() {}, destroy() {} }); }, mountReportReader: options => { readerOptions = options; return { open(anchor) { integration.readerOpens.push({ anchor, artifact: options.getArtifact() }); }, showRecheck(artifact) { integration.readerRechecks.push(artifact); }, close() { integration.readerCloses++; }, destroy() {} }; }, mountProjectRepair: options => { repairOptions = options; return { openForArtifact(artifact, anchor) { integration.repairOpens.push({ artifact, anchor }); }, openHistory() {}, sync() { integration.repairSyncs++; }, destroy() {} }; }, mountRepairHandoff: options => { integration.handoff = options; return { open() {}, refresh() {}, destroy() {} }; }, mountSubmissionMaterials: options => { integration.materials = options; return { open() {}, close() {}, prepareOpen() { return integration.prepareMaterials?.(); }, refresh() { integration.materialsRefreshes = (integration.materialsRefreshes ?? 0) + 1; }, destroy() {} }; }, mountWorkflow: () => ({ refresh() {}, setBusy() {}, destroy() {}, open() {} }), mountExplainDialog: options => { integration.explainDialog = options; return explain; }, mountToolsPanel: () => tools, mountDesktopSessions: async options => { sessionOptions = options; return sessions; }, navigator: { clipboard: { writeText } }, window: { setTimeout: callback => { scheduled.push(callback); return scheduled.length; }, __TAURI_INTERNALS__: bridgeAvailable ? { invoke } : undefined, matchMedia: query => query.includes('820px') ? media : panelMedia, addEventListener: (event, ready) => { if (event === "DOMContentLoaded") ready(); }, removeEventListener() {} } });
+  const win = {
+    setTimeout: callback => { scheduled.push(callback); return scheduled.length; },
+    clearTimeout: id => { scheduled[id - 1] = () => {}; },
+    __TAURI_INTERNALS__: bridgeAvailable ? { invoke } : undefined,
+    matchMedia: query => query.includes('820px') ? media : panelMedia,
+    addEventListener: (event, listener, options) => {
+      if (startup && ['click', 'pointerdown', 'keydown'].includes(event)) assert.equal(options?.capture, true);
+      if (event === 'DOMContentLoaded') listener();
+      else startup?.addEventListener(event, listener, options);
+    },
+    removeEventListener: (event, listener, options) => startup?.removeEventListener(event, listener, options),
+  };
+  vm.runInNewContext(script, { attachFloatingSurface: () => () => {}, mountRightPanel: options => { integration.rightPanel = options; return { update() {}, selectTab() {}, setArtifact(artifact, evidence) { integration.panelArtifact = { artifact, evidence }; }, syncProject() {}, setDrawerMode() {}, destroy() {} }; }, mountWorkspacePages: () => ({ close: workspaceClose, open: () => true, destroy() {} }), bindApplicationShortcuts: options => { integration.shortcuts = options; return () => {}; }, crypto: { randomUUID: () => 'test-run-' + (++harness.runSequence) }, document, open, getVersion: async () => 'desktop-test', corePackage: { version: 'core-test' }, openUrl() {}, mountSystemNotifications: options => { notificationOptions = options; return { element: null, open() {}, close() {}, destroy() {} }; }, mountScrollFades: () => () => {}, invoke: nativeInvoke, renderMessageText, mountProjects: options => { projectOptions = options; return projects; }, createProjectExplain: options => { integration.nativeExplain = options; return { query() {} }; }, mountProjectMaintenance: options => { maintenanceOptions = options; return maintenance; }, mountPreferences: options => { preferencesOptions = options; return { open(anchor, section) { integration.preferenceOpens.push(anchor); integration.preferenceSections.push(section); }, close() { integration.preferenceCloses++; }, destroy() {} }; }, mountSourceFreshness: () => ({ open() { integration.sourceOpens++; }, close() {}, destroy() {} }), mountProjectHealth: options => { healthOptions = options; return ({ open() {}, close() { integration.healthClosed++; }, restoreMaintenance() { integration.maintenanceRestores++; }, refresh() {}, destroy() {} }); }, mountReportReader: options => { readerOptions = options; return { open(anchor) { integration.readerOpens.push({ anchor, artifact: options.getArtifact() }); }, showRecheck(artifact) { integration.readerRechecks.push(artifact); }, close() { integration.readerCloses++; }, destroy() {} }; }, mountProjectRepair: options => { repairOptions = options; return { openForArtifact(artifact, anchor) { integration.repairOpens.push({ artifact, anchor }); }, openHistory() {}, sync() { integration.repairSyncs++; }, destroy() {} }; }, mountRepairHandoff: options => { integration.handoff = options; return { open() {}, refresh() {}, destroy() {} }; }, mountSubmissionMaterials: options => { integration.materials = options; return { open() {}, close() {}, prepareOpen() { return integration.prepareMaterials?.(); }, refresh() { integration.materialsRefreshes = (integration.materialsRefreshes ?? 0) + 1; }, destroy() {} }; }, mountWorkflow: () => ({ refresh() {}, setBusy() {}, destroy() {}, open() {} }), mountExplainDialog: options => { integration.explainDialog = options; return explain; }, mountToolsPanel: () => tools, mountDesktopSessions: async options => { sessionOptions = options; return sessions; }, navigator: { clipboard: { writeText } }, window: win, AbortController });
   return { flushTimers() { for (const callback of scheduled.splice(0)) callback(); }, selectProject(value) { project = value; projectOptions.onChange(value); }, integration, panels: { projects: projects.settings, backup: projects.backupSettings, maintenance }, repairOptions: () => repairOptions, readerOptions: () => readerOptions, sessionOptions: () => sessionOptions, notificationOptions: () => notificationOptions, healthOptions: () => healthOptions, maintenanceOptions: () => maintenanceOptions, preferencesOptions: () => preferencesOptions, node: id => nodes.get(`#${id}`), click: id => nodes.get(`#${id}`).listeners.click(), document, navControl, projectOptions: () => projectOptions, setModal(value, sidebar = true) { const selector = sidebar ? ".session-workspace-dialog[data-kind]:modal, #desktop-model-dialog:modal" : "dialog:modal"; if (value) nodes.set(selector, value); else nodes.delete(selector); }, resizeNavigation(narrow) { media.matches = narrow; media.listener(); } };
 }
+
+desktopTest('visible startup yields one task and mounts once on the first interaction', () => {
+  for (const trigger of ['timer', 'pointerdown', 'click', 'keydown']) {
+    const startup = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const app = harness({ startup });
+    assert.equal(app.projectOptions(), undefined);
+    if (trigger === 'timer') app.flushTimers();
+    else startup.dispatchEvent(new Event(trigger));
+    const mounted = app.projectOptions();
+    assert.ok(mounted, trigger);
+    app.click('desktop-preferences-open');
+    assert.deepEqual(app.integration.preferenceOpens, [app.node('desktop-preferences-open')]);
+    startup.dispatchEvent(new Event('click'));
+    app.flushTimers();
+    assert.equal(app.projectOptions(), mounted);
+  }
+});
+
+desktopTest('hidden startup does not wait for a timer and closing cancels a pending mount', () => {
+  const hidden = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
+  assert.ok(harness({ startup: hidden }).projectOptions());
+  for (const persisted of [false, true]) {
+    const startup = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const app = harness({ startup });
+    startup.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+    app.flushTimers();
+    startup.dispatchEvent(new Event('keydown'));
+    assert.equal(Boolean(app.projectOptions()), persisted);
+  }
+});
+
+desktopTest('an early session command waits for project confirmation and uses the settled workspace', async () => {
+  for (const command of ['newSession', 'search', 'memory', 'archive']) {
+    let finish;
+    const projectLoad = new Promise(resolve => { finish = resolve; });
+    const calls = [];
+    const startup = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const sessions = {
+      createSession: () => calls.push('newSession'),
+      openHistory: (_, filter) => calls.push(filter === 'archived' ? 'archive' : 'search'),
+      openMemory: () => calls.push('memory'),
+    };
+    const app = harness({ startup, sessions, projectLoad });
+    startup.dispatchEvent(new Event('keydown'));
+    if (command === 'archive') app.click('desktop-archived-open');
+    else if (command === 'memory') app.click('desktop-memory-open');
+    else app.integration.shortcuts[command]();
+    await setImmediate();
+    assert.deepEqual(calls, []);
+    finish(true);
+    await setImmediate();
+    assert.deepEqual(calls, [command]);
+  }
+});
+
+desktopTest('pending startup commands respect a newer action, close, failed load and workspace guard', async () => {
+  for (const reason of ['click', 'keydown', 'input', 'pointerdown', 'blur', 'pagehide', 'failed', 'notReady', 'workspace', 'modal']) {
+    const startup = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const projectLoad = Promise.resolve(reason !== 'failed');
+    let count = 0;
+    const app = harness({ startup, projectLoad, projectReady: reason !== 'notReady', sessions: { createSession() { count++; } }, workspaceClose: () => reason !== 'workspace' });
+    startup.dispatchEvent(new Event('click'));
+    app.click('desktop-new-session');
+    if (reason === 'modal') app.setModal(true, false);
+    else if (!['failed', 'notReady', 'workspace'].includes(reason)) startup.dispatchEvent(new Event(reason));
+    await setImmediate();
+    assert.equal(count, 0, reason);
+  }
+});
 
 desktopTest('desktop selection enables checks and passes the selected directory and subject', async () => {
   let request;
