@@ -93,6 +93,7 @@ function harness({ open = async () => null, invoke = async () => 'report', write
   };
   if (!explain.reset) explain.reset = () => {};
   const win = {
+    performance: { getEntriesByType: type => type === 'navigation' ? [{ type: startup?.navigation ?? 'navigate' }] : [] },
     setTimeout: callback => { scheduled.push(callback); return scheduled.length; },
     clearTimeout: id => { scheduled[id - 1] = () => {}; },
     __TAURI_INTERNALS__: bridgeAvailable ? { invoke } : undefined,
@@ -125,9 +126,11 @@ desktopTest('visible startup yields one task and mounts once on the first intera
   }
 });
 
-desktopTest('hidden startup does not wait for a timer and closing cancels a pending mount', () => {
-  const hidden = Object.assign(new EventTarget(), { visibilityState: 'hidden' });
-  assert.ok(harness({ startup: hidden }).projectOptions());
+desktopTest('only a visible navigation defers mounting and closing cancels a pending mount', () => {
+  for (const [visibilityState, navigation] of [['hidden', 'navigate'], ['visible', 'reload'], ['visible', 'back_forward']]) {
+    const startup = Object.assign(new EventTarget(), { visibilityState, navigation });
+    assert.ok(harness({ startup }).projectOptions(), navigation);
+  }
   for (const persisted of [false, true]) {
     const startup = Object.assign(new EventTarget(), { visibilityState: 'visible' });
     const app = harness({ startup });
