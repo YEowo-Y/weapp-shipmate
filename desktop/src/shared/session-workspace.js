@@ -100,7 +100,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   const title = button(sidebar ? '搜索历史' : '历史会话', 'history', sidebar ? 'search' : 'clock');
   const create = button('新建会话', 'new', sidebar ? 'pencil' : 'plus');
   const rename = button(sidebar ? '重命名当前会话' : '重命名', 'rename', 'pencil');
-  const recent = sidebar ? element('div', 'session-workspace__recent') : null;
+  const recent = sidebar ? element('fieldset', 'session-workspace__recent') : null;
   /** @type {Map<string, RecentRow>} */
   const recentRows = new Map();
   const saved = storageStatus ?? element('span', 'session-workspace__status');
@@ -699,9 +699,13 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     } else if (!value && editorDisabled) {
       input.disabled = editorDisabled.input; sendButton.disabled = editorDisabled.send; editorDisabled = null;
     }
+    setNavigationBusy(value);
+  }
+  /** @param {boolean} value */
+  function setNavigationBusy(value) {
     mutationBusy = value;
     create.disabled = rename.disabled = title.disabled = value;
-    for (const entry of recentRows.values()) entry.trigger.disabled = entry.row.disabled = value;
+    if (recent) recent.disabled = value;
   }
   /** @param {SessionSnapshot} snapshot */
   async function commitSnapshot(snapshot) {
@@ -765,15 +769,20 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 256)) throw new Error('无效的项目列表');
     knownProjects = new Set(ids);
   }
-  /** @param {string | null} projectId @param {boolean} associate */
-  async function changeProject(projectId, associate) {
+  /** @param {string | null} projectId @param {'startup' | 'select' | 'associate'} source */
+  async function changeProject(projectId, source) {
     if (!projectScoped || disposed || mutationBusy || temporaryMode ||
         (projectId !== null && (typeof projectId !== 'string' || !projectId.trim() || projectId.length > 256 || !knownProjects?.has(projectId)))) return false;
     const needsReconcile = sessions.some(session => session.projectId != null && knownProjects?.has(session.projectId) === false);
     const sameProject = projectId === activeProjectId && !needsReconcile;
-    // A late project snapshot can disable and blur an editor already in use.
-    const restoreFocus = sameProject && !associate && doc.activeElement === input;
-    setMutationBusy(true);
+    const associate = source === 'associate';
+    // The initial revision check drains edits without replacing the current session.
+    const allowDraft = sameProject && source === 'startup';
+    const restoreFocus = sameProject && source === 'select' && doc.activeElement === input;
+    const wasDisabled = input.disabled;
+    setNavigationBusy(true);
+    if (!allowDraft) input.disabled = true;
+    conversation.setSendBlocked(true);
     try {
       if (sameProject) return await flush(!associate);
       conversation.stop();
@@ -805,14 +814,16 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
       return true;
     } catch { return false; }
     finally {
-      setMutationBusy(false);
+      if (!allowDraft) input.disabled = wasDisabled;
+      conversation.setSendBlocked(false);
+      setNavigationBusy(false);
       if (restoreFocus && !disposed && doc.activeElement === doc.body) input.focus({ preventScroll: true });
     }
   }
+  /** @param {string | null} projectId @param {'startup'} [source] */
+  const selectProject = (projectId, source) => changeProject(projectId, source ?? 'select');
   /** @param {string | null} projectId */
-  const selectProject = projectId => changeProject(projectId, false);
-  /** @param {string | null} projectId */
-  const associateCurrentSession = projectId => changeProject(projectId, true);
+  const associateCurrentSession = projectId => changeProject(projectId, 'associate');
   function confirmReload() {
     const applyFailed = persistence?.getState().code === 'apply-failed';
     const surface = dialog('重新载入历史？', reload);

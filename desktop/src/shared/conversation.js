@@ -115,6 +115,7 @@ export function mountConversation(options) {
   const earlierPage = pageButton('上一页消息', 'earlier-messages');
   const laterPage = pageButton('下一页消息', 'later-messages');
   let composing = false;
+  let sendBlocked = false;
   let followLatest = true;
   let readingDetails = false;
   /** @type {ReadingAnchor | null} */
@@ -254,7 +255,7 @@ export function mountConversation(options) {
     if (!event.detail || event.detail.accepted) return;
     const result = runGuide(event.detail.input);
     event.detail.accepted = result.ok;
-    if (!result.ok) announce(result.reason === 'busy' ? '请先停止当前回复，再生成上线清单。' : '清单参数无效，请检查后重试。');
+    if (!result.ok && !(sendBlocked && result.reason === 'busy')) announce(result.reason === 'busy' ? '请先停止当前回复，再生成上线清单。' : '清单参数无效，请检查后重试。');
   }
 
   /** @param {string} label @param {string} action */
@@ -728,6 +729,12 @@ export function mountConversation(options) {
     if (options.recordOnly) hint.textContent = pendingEdit ? `${sendKey} 保存修改 · Esc 取消 · 原版本保留` : `${sendKey} 保存记录 · Shift + Enter 换行 · 不调用模型`;
   }
 
+  /** @param {boolean} busy */
+  function updateSendButton(busy) {
+    const disabled = input.disabled || (!busy && (sendBlocked || !input.value.trim()));
+    if (sendButton.disabled !== disabled) sendButton.disabled = disabled;
+  }
+
   /** @param {ConversationState} state */
   function updateControls(state) {
     const busy = isConversationActive(state);
@@ -740,7 +747,7 @@ export function mountConversation(options) {
     sendButton.dataset.mode = busy ? 'stop' : 'send';
     sendButton.setAttribute('aria-label', sendLabel);
     sendButton.title = sendLabel;
-    sendButton.disabled = !busy && !input.value.trim();
+    updateSendButton(busy);
     if (editBar) editBar.hidden = !pendingEdit;
     const controls = /** @type {NodeListOf<HTMLButtonElement>} */ (list.querySelectorAll('[data-action="regenerate"], [data-action="retry"], [data-action="edit"]'));
     controls.forEach(control => { control.disabled = busy; });
@@ -964,6 +971,10 @@ export function mountConversation(options) {
   /** @param {SubmitOptions} [submitOptions] @returns {SubmitResult} */
   function submit(submitOptions = {}) {
     if (destroyed) return { ok: false, reason: 'destroyed' };
+    if (sendBlocked) {
+      announce('消息未发送。请在项目确认后重试。');
+      return { ok: false, reason: 'busy' };
+    }
     const retry = Boolean(submitOptions.retry);
     const text = String(submitOptions.input ?? input.value).trim();
     if (!text) {
@@ -1063,7 +1074,7 @@ export function mountConversation(options) {
    */
   function retry(retryOptions = {}) {
     if (destroyed) return { ok: false, reason: 'destroyed' };
-    if (controller.isBusy()) return { ok: false, reason: 'busy' };
+    if (sendBlocked || controller.isBusy()) return { ok: false, reason: 'busy' };
     const plan = retryOptions.plan || (!controller.getSnapshot().live && !controller.getSnapshot().guide && lastPlan ? normalizePlan({ ...lastPlan, failAt: null }) : undefined);
     if (!controller.getSnapshot().guide || plan) setModelSelection(plan ? null : controller.getSnapshot().live);
     const result = controller.retry({ plan });
@@ -1470,6 +1481,12 @@ export function mountConversation(options) {
 
   return {
     controller,
+    /** @param {boolean} blocked */
+    setSendBlocked(blocked) {
+      if (destroyed) return;
+      sendBlocked = blocked;
+      updateSendButton(controller.isBusy());
+    },
     /**
      * @param {{ text?: string; label?: string }} [record]
      * @returns {{ ok: true } | { ok: false; reason: 'destroyed' | 'not-record-mode' | 'busy' | 'empty' }}
