@@ -51,6 +51,7 @@ function harness({ loaded = null, loadError = false, saveError = false, layout, 
     mountConversation(options) {
       hooks.push(options); let messages = options.initialMessages, edit = null, view = null, model = null;
       return { stop() { lifecycle.push('stop'); }, destroy() { lifecycle.push('destroy'); },
+        setSendBlocked(value) { options.sendButton.disabled = value || !input.value.trim(); },
         getMessages: () => messages, getDraftState: () => ({ draft: input.value, edit }), getViewState: () => view,
         getModelSelection: () => model, setModelSelection(value) { model = value; options.onModelSelectionChange?.(value); },
         replaceMessages(value, saved, { notify = true } = {}) {
@@ -1245,6 +1246,84 @@ test('project switching preserves A/B drafts, remembers sessions after reload an
   restored.setKnownProjects(['a', 'b']); await restored.selectProject('b');
   assert.equal(reload.args.input.value, 'Draft B');
   workspace.destroy(); restored.destroy();
+});
+
+test('startup checks the revision while accepting drafts and locking session navigation as a group', async () => {
+  const app = harness({ projectScoped: true, layout: 'sidebar' });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  await workspace.selectProject('a');
+  const { input, sendButton } = app.args;
+  const recent = flatten(app.host).find(item => item.className === 'session-workspace__recent');
+  const save = app.store.save;
+  let finish;
+  app.store.save = (...args) => {
+    app.store.save = save;
+    assert.equal(args[2].ifChanged, true);
+    return new Promise(resolve => { finish = () => resolve(save(...args)); });
+  };
+  input.focus();
+  const pending = workspace.selectProject('a', 'startup');
+  await tick();
+  assert.equal(input.disabled, false);
+  assert.equal(sendButton.disabled, true);
+  assert.equal(recent.tag, 'fieldset');
+  assert.equal(recent.disabled, true);
+  assert.notEqual(find(recent, 'recent-session').disabled, true);
+  assert.notEqual(find(recent, 'session-actions').disabled, true);
+  assert.equal(workspace.createSession(), undefined);
+  assert.equal(await workspace.selectProject('b'), false);
+  assert.equal(await workspace.associateCurrentSession('b'), false);
+  input.value = '确认期间输入的草稿'; input.fire('input');
+  finish();
+  assert.equal(await pending, true);
+  assert.equal(recent.disabled, false);
+  assert.equal(sendButton.disabled, false);
+  assert.equal(app.writes.at(-1).sessions[0].draft, input.value);
+  assert.ok(app.doc.activeElement === input);
+  workspace.destroy();
+});
+
+test('startup still detects conflicts and locks edits for switches or orphan reconciliation', async () => {
+  const app = harness({ projectScoped: true });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  const change = workspace.selectProject('a', 'startup');
+  assert.equal(app.args.input.disabled, true);
+  assert.equal(await change, true);
+  await workspace.selectProject('b');
+  workspace.setKnownProjects(['b']);
+  const repair = workspace.selectProject('b', 'startup');
+  assert.equal(app.args.input.disabled, true);
+  assert.equal(await repair, true);
+  app.advanceRevision();
+  const check = workspace.selectProject('b', 'startup');
+  app.args.input.value = '保留这段内容'; app.args.input.fire('input');
+  assert.equal(await check, false);
+  assert.equal(app.args.input.value, '保留这段内容');
+  assert.equal(app.args.sendButton.disabled, false);
+  assert.match(find(app.host, 'save-status').textContent, /尚未保存/);
+  workspace.destroy();
+});
+
+test('switching projects blocks sends before stopping and unlocks against the destination draft', async () => {
+  const app = harness({ projectScoped: true });
+  const workspace = await app.mounting;
+  workspace.setKnownProjects(['a', 'b']);
+  await workspace.selectProject('a');
+  app.args.input.value = 'Draft A';
+  app.args.sendButton.disabled = false;
+  const events = [];
+  const setBlocked = workspace.conversation.setSendBlocked;
+  workspace.conversation.setSendBlocked = value => { events.push(value); setBlocked(value); };
+  workspace.conversation.stop = () => events.push('stop');
+  assert.equal(await workspace.selectProject('b'), true);
+  assert.deepEqual(events, [true, 'stop', false]);
+  assert.equal(app.args.sendButton.disabled, true);
+  assert.equal(await workspace.selectProject('a'), true);
+  assert.equal(app.args.input.value, 'Draft A');
+  assert.equal(app.args.sendButton.disabled, false);
+  workspace.destroy();
 });
 
 test('same-project confirmation restores the focused editor after unlocking without scrolling', async () => {
