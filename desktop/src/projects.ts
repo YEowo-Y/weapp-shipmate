@@ -8,7 +8,7 @@ export type Project = { id: string; name: string; directory: string; subject: st
 export type Run = { id: string; projectId: string | null; kind: 'check' | 'guide' | 'explain'; state: 'running' | 'succeeded' | 'failed' | 'canceled' | 'interrupted'; startedAt: number; finishedAt: number | null; error: string | null; projectRevision: number | null; contextRevision?: number | null; toolVersion: string; rulesVersion: string; inputSummary: string; provenance?: 'imported'; sourceState?: string };
 export type Artifact = { id: string; runId: string; projectId: string | null; kind: 'check' | 'guide' | 'explain'; title: string; markdown: string; data?: { schemaVersion: 1; kind: 'check' | 'guide' | 'explain'; result: unknown; scope: unknown } | null; createdAt: number; projectRevision: number | null; contextRevision?: number | null; toolVersion: string; rulesVersion: string; inputSummary: string; provenance?: 'imported' };
 export type ProjectSnapshot = { rulesVersion?: string | null; projects: Project[]; activeProjectId: string | null; runs: Run[]; artifacts: Omit<Artifact, 'markdown' | 'data'>[] };
-type Options = { onRegistry(ids: string[]): void | Promise<void>; beforeSelect(id: string | null): Promise<boolean>; onChange(project: Project | null): void; onSnapshot?(snapshot: ProjectSnapshot): void; onArtifact(artifact: Artifact, revealFrom?: HTMLElement): void; isBusy(): boolean; associateSession(id: string | null): Promise<boolean>; onPending?(value: boolean): void; canChangeProject?(): boolean; onOpenData?(): void; onOpenResults?(): void; openResultsPage?(dialog: HTMLDialogElement, trigger: HTMLElement | null): boolean };
+type Options = { onRegistry(ids: string[]): void | Promise<void>; beforeSelect(id: string | null, source?: 'startup'): Promise<boolean>; onChange(project: Project | null): void; onSnapshot?(snapshot: ProjectSnapshot): void; onArtifact(artifact: Artifact, revealFrom?: HTMLElement): void; isBusy(): boolean; associateSession(id: string | null): Promise<boolean>; onPending?(value: boolean): void; canChangeProject?(): boolean; onOpenData?(): void; onOpenResults?(): void; openResultsPage?(dialog: HTMLDialogElement, trigger: HTMLElement | null): boolean };
 const stateLabels = { running: '执行中', succeeded: '已完成', failed: '失败', canceled: '已取消', interrupted: '意外中断' };
 const date = (value: number) => new Date(value).toLocaleString('zh-CN', { hour12: false });
 
@@ -266,7 +266,7 @@ export function mountProjects(options: Options) {
     if (destroyed) return;
     snapshot.activeProjectId = id; render(); options.onChange(active()); await showLatest();
   }
-  async function load() {
+  async function load(source?: 'startup') {
     const next = await invoke<ProjectSnapshot>('project_snapshot');
     if (destroyed) return;
     const registryChanged = next.projects.length !== snapshot.projects.length || next.projects.some(project => !snapshot.projects.some(previous => previous.id === project.id));
@@ -276,7 +276,7 @@ export function mountProjects(options: Options) {
     const changed = !ready || next.activeProjectId !== snapshot.activeProjectId || nextActive?.revision !== active()?.revision || nextActive?.directoryAvailable !== active()?.directoryAvailable;
     // Removing an inactive project can orphan saved sessions even when the current
     // project stays null. Reconcile against the trusted registry through the same CAS path.
-    if ((changed || registryChanged) && !await options.beforeSelect(next.activeProjectId)) { ready = false; throw new Error('无法确认会话状态或同步项目归属。如有保存提示，请先处理，再重新加载项目。'); }
+    if ((changed || registryChanged) && !await options.beforeSelect(next.activeProjectId, source)) { ready = false; throw new Error('无法确认会话状态或同步项目归属。如有保存提示，请先处理，再重新加载项目。'); }
     // Run/history refreshes must not replace an open draft or reset a new-project editor.
     const preserveEditor = (dialog.open || settingsOpen) && (dirty() || (!editing && next.activeProjectId === snapshot.activeProjectId));
     snapshot = next; ready = true; render(preserveEditor);
@@ -371,7 +371,7 @@ export function mountProjects(options: Options) {
     },
   });
   const controller = {
-    ready: operation(load, true), getSnapshot: () => ready && !destroyed ? snapshot : null, getActive: active, getRulesVersion: () => snapshot.rulesVersion ?? null, getActiveId: () => snapshot.activeProjectId, isReady: () => ready && !destroyed,
+    ready: operation(() => load('startup'), true), getSnapshot: () => ready && !destroyed ? snapshot : null, getActive: active, getRulesVersion: () => snapshot.rulesVersion ?? null, getActiveId: () => snapshot.activeProjectId, isReady: () => ready && !destroyed,
     refresh: () => operation(load, true),
     openArtifact: (id: string) => operation(async () => {
       if (!snapshot.artifacts.some(item => item.id === id && item.projectId === snapshot.activeProjectId)) throw new Error('报告不属于当前项目，请从运行历史重新选择。');
