@@ -331,6 +331,29 @@ async function run(cmd: "run_check" | "run_guide"): Promise<Artifact | null> {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  // Split module evaluation and UI setup so the static shell can paint first.
+  // Capture early actions before they reach the controls that mountDesktop binds.
+  if (document.visibilityState !== "visible") return mountDesktop();
+  const pending = new AbortController();
+  const options = { capture: true, signal: pending.signal };
+  const start = () => {
+    pending.abort();
+    window.clearTimeout(timer);
+    mountDesktop();
+  };
+  const timer = window.setTimeout(start, 0);
+  for (const action of ["pointerdown", "click", "keydown"]) {
+    window.addEventListener(action, start, options);
+  }
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted) {
+      pending.abort();
+      window.clearTimeout(timer);
+    }
+  }, options);
+}, { once: true });
+
+function mountDesktop() {
   document.querySelectorAll<HTMLElement>('[data-icon]').forEach(node => {
     node.replaceChildren(createIcon(document, node.dataset.icon!));
   });
@@ -583,22 +606,52 @@ window.addEventListener("DOMContentLoaded", () => {
     if (busy || !lastSuccessful) return;
     reader?.open(trigger);
   };
+  // The first click can arrive before IndexedDB and the initial project agree.
+  // A newer interaction supersedes it, including choosing a recovery action.
+  let confirmingProject = true;
+  function withSession(action: (session: NonNullable<typeof sessions>) => void) {
+    if (!confirmingProject) {
+      if (sessions) action(sessions);
+      return;
+    }
+    const pending = new AbortController();
+    const cancel = () => pending.abort();
+    for (const event of ['pointerdown', 'click', 'keydown', 'input', 'pagehide']) {
+      window.addEventListener(event, cancel, { capture: true, signal: pending.signal });
+    }
+    window.addEventListener('blur', cancel, { signal: pending.signal });
+    void Promise.all([sessionsReady, projects!.ready]).then(([session, ready]) => {
+      if (pending.signal.aborted) return;
+      cancel();
+      if (ready && session && projects?.isReady() && !document.querySelector('dialog:modal')) action(session);
+    });
+  }
+  const newSession = () => withSession(session => {
+    if (!workspace.close()) return;
+    shell.closeSidebarDrawer(); shell.closePanelDrawer();
+    session.createSession();
+  });
+  const search = () => withSession(session => {
+    if (workspace.close()) session.openHistory($('#desktop-search-open') ?? $('#desktop-more'));
+  });
   $("#read-report")?.addEventListener("click", () => showReport($("#read-report")));
   $("#home-report")?.addEventListener("click", () => showReport($("#home-report")));
   $("#desktop-home-open")?.addEventListener("click", showHome);
-  $("#desktop-search-open")?.addEventListener("click", () => { if (workspace.close()) sessions?.openHistory($("#desktop-search-open")); });
-  $("#desktop-new-session")?.addEventListener("click", () => { if (workspace.close()) { shell.closeSidebarDrawer(); shell.closePanelDrawer(); sessions?.createSession(); } });
+  $("#desktop-search-open")?.addEventListener("click", search);
+  $("#desktop-new-session")?.addEventListener("click", newSession);
   $("#desktop-explain-open")?.addEventListener("click", () => explain.open($("#desktop-explain-open")));
   $("#desktop-materials-open")?.addEventListener("click", () => {
     const trigger = $("#desktop-materials-open");
     shell.closeSidebarDrawer();
     materials?.open(trigger);
   });
-  $("#desktop-memory-open")?.addEventListener("click", () => sessions?.openMemory($("#desktop-memory-open")));
+  $("#desktop-memory-open")?.addEventListener("click", () => withSession(session => session.openMemory($("#desktop-memory-open"))));
   $("#desktop-handoff-open")?.addEventListener("click", () => handoff?.open($("#desktop-handoff-open")));
   $("#desktop-repair-history")?.addEventListener("click", () => repair?.openHistory($("#desktop-repair-history")));
   $("#desktop-health-open")?.addEventListener("click", () => health?.open($("#desktop-health-open")));
-  $("#desktop-archived-open")?.addEventListener("click", () => { if (workspace.close()) sessions?.openHistory($("#desktop-archived-open"), "archived"); });
+  $("#desktop-archived-open")?.addEventListener("click", () => withSession(session => {
+    if (workspace.close()) session.openHistory($("#desktop-archived-open"), "archived");
+  }));
   $("#desktop-sources-open")?.addEventListener("click", () => sources?.open($("#desktop-sources-open")));
   $("#desktop-rules-status-open")?.addEventListener("click", () => sources?.open($("#desktop-rules-status-open")));
   $("#desktop-help-open")?.addEventListener("click", () => {
@@ -677,7 +730,7 @@ window.addEventListener("DOMContentLoaded", () => {
     canClose: () => maintenance!.canClose(),
     returnFocus: () => $("#desktop-more"),
   });
-  void projects.ready.then(() => maintenance?.select());
+  void projects.ready.then(() => { confirmingProject = false; return maintenance?.select(); });
   const projectSettings: SettingsPanel = {
     element: document.createElement('div'),
     async open() { this.element.append(projects!.settings.element, maintenance!.element); projects!.settings.open(); await maintenance!.select(); },
@@ -726,8 +779,8 @@ window.addEventListener("DOMContentLoaded", () => {
     onRepository: () => openUrl('https://github.com/YEowo-Y/weapp-shipmate'),
   });
   const disposeShortcuts = bindApplicationShortcuts({
-    newSession: () => { if (workspace.close()) { shell.closeSidebarDrawer(); shell.closePanelDrawer(); sessions?.createSession(); } },
-    search: () => { if (workspace.close()) sessions?.openHistory($('#desktop-search-open') ?? $('#desktop-more')); },
+    newSession,
+    search,
     find: () => {
       if (!sessions || !$('#desktopMessages')?.getClientRects().length) return false;
       sessions.openFind(document.activeElement as HTMLElement | null ?? $('#desktop-more'));
@@ -793,4 +846,4 @@ window.addEventListener("DOMContentLoaded", () => {
     resetReport();
     setStatus("主体类型已更新，请重新生成报告。");
   });
-});
+}
