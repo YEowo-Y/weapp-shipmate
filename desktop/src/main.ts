@@ -331,9 +331,13 @@ async function run(cmd: "run_check" | "run_guide"): Promise<Artifact | null> {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
-  // Split module evaluation and UI setup so the static shell can paint first.
-  // Capture early actions before they reach the controls that mountDesktop binds.
+  // Give the static shell a chance to paint between module evaluation and UI
+  // setup on first navigation. Reloads can already paint before this handler.
   if (document.visibilityState !== "visible") return mountDesktop();
+  const navigation = window.performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (navigation?.type !== "navigate") return mountDesktop();
+
+  // Capture early actions before they reach the controls that mountDesktop binds.
   const pending = new AbortController();
   const options = { capture: true, signal: pending.signal };
   const start = () => {
