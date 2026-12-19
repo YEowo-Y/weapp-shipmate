@@ -2,7 +2,7 @@
 import { watch, lstatSync, realpathSync } from 'node:fs';
 import { resolve, join, relative, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isScanPathEligible } from '../../src/scanner.mjs';
+import { isScanPathEligible, readProjectRoot } from '../../src/scanner.mjs';
 
 const plainPath = (path) => path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
 const samePath = (a, b) => process.platform === 'win32'
@@ -18,18 +18,25 @@ function rootIdentity(root) {
 // Never read event content. Existing ancestors must be ordinary in-root directories.
 // A deleted link is indistinguishable from a deleted file: it may cause one extra
 // dirty signal, but cannot supply content or authorize traversal by the scanner.
-export function relevantWatchEvent(root, filename, event = 'rename') {
+/** @param {string[]} selected */
+export function relevantWatchEvent(root, filename, event = 'rename', selected = []) {
   if (filename == null) return true;
   if (typeof filename !== 'string' || filename.length > 32768 || isAbsolute(filename)) return false;
   const parts = filename.split(/[\\/]/);
-  if (!isScanPathEligible(parts, 'directory')) return false;
+  const prefix = Math.min(parts.length, selected.length);
+  for (let i = 0; i < prefix; i++) if (!samePath(parts[i], selected[i])) return false;
+  const local = parts.slice(prefix);
+  // Replacement of the selected directory or an ancestor invalidates the report,
+  // even when its new entry is a junction. Never inspect the target.
+  if (!local.length && event === 'rename') return true;
+  if (local.length && !isScanPathEligible(local, 'directory')) return false;
   let current = root;
   for (let index = 0; index < parts.length; index++) {
     current = join(current, parts[index]);
     let stat;
     try { stat = lstatSync(current); }
     catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return event === 'rename' && isScanPathEligible(parts, 'missing');
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return event === 'rename' && (!local.length || isScanPathEligible(local, 'missing'));
       throw error;
     }
     if (stat.isSymbolicLink()) return false;
@@ -37,7 +44,7 @@ export function relevantWatchEvent(root, filename, event = 'rename') {
     const rel = relative(process.platform === 'win32' ? plainPath(root) : root, canonical);
     if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || !samePath(canonical, resolve(current))) return false;
     if (index < parts.length - 1 && !stat.isDirectory()) return false;
-    if (index === parts.length - 1) return isScanPathEligible(parts, stat.isDirectory() ? 'directory' : 'file');
+    if (index === parts.length - 1) return !local.length || isScanPathEligible(local, stat.isDirectory() ? 'directory' : 'file');
   }
   return false;
 }
@@ -50,6 +57,9 @@ export function startProjectWatch(root, {
   emit, watchFactory = watch, quietMs = 500, maxDelayMs = 3000, rootCheckMs = 1000,
 } = {}) {
   let watcher, quietTimer, maxTimer, rootTimer;
+  /** @type {string[] | null} */
+  let selected = null;
+  let configChanged = false;
   let stopped = false, dirty = false, identity;
   const stop = () => {
     if (stopped) return;
@@ -68,13 +78,20 @@ export function startProjectWatch(root, {
     clearTimeout(quietTimer); clearTimeout(maxTimer);
     quietTimer = maxTimer = undefined;
     if (stopped || !dirty || !check()) return;
+    if (configChanged) {
+      // Read once after coalescing. An editor may report the change mid-write.
+      selected = readProjectRoot(root).parts ?? null;
+      configChanged = false;
+    }
     dirty = false;
     send({ type: 'changed' });
   };
   const onEvent = (event, filename) => {
     if (stopped || !check()) return;
     try {
-      if (!relevantWatchEvent(root, filename, event)) return;
+      if (filename == null || (typeof filename === 'string' && samePath(filename, 'project.config.json'))) {
+        configChanged = true;
+      } else if (!selected || !relevantWatchEvent(root, filename, event, selected)) return;
       dirty = true;
       clearTimeout(quietTimer);
       quietTimer = setTimeout(flush, quietMs);
@@ -89,6 +106,7 @@ export function startProjectWatch(root, {
     identity = rootIdentity(root);
     root = realpathSync.native(root);
     watcher = watchFactory(root, { recursive: true, encoding: 'utf8' }, onEvent);
+    selected = readProjectRoot(root).parts ?? null;
     watcher.on('error', () => fail('watch_failed'));
     watcher.on('close', () => { if (!stopped) fail('watch_closed'); });
     if (check()) { send({ type: 'ready' }); if (!stopped) rootTimer = setTimeout(pollRoot, rootCheckMs); }
