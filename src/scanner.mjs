@@ -1,8 +1,8 @@
 // src/scanner.mjs —— 本地源码静态扫描器（不懂合规，只提取事实）
 // 安全：默认 local-only；忽略密钥/证照/私有配置；只输出 API 名、域名 host、配置键、文件路径，
 //       绝不回显文件内容、Token、手机号、身份证号等（见 SECURITY.md）。
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join, basename, extname, relative, resolve, sep } from "node:path";
+import { readFileSync, readdirSync, statSync, lstatSync, opendirSync } from "node:fs";
+import { join, basename, dirname, extname, relative, resolve, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { mapText, removeMapped, createEvidenceCollector } from "./scanner-evidence.mjs";
 
@@ -64,6 +64,59 @@ export const MAX_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_WALK_ENTRIES = 20000;
 // 保留既有导出，避免外部消费者因常量改名中断；扫描文件数天然不可能超过目录项预算。
 export const MAX_FILES = MAX_WALK_ENTRIES;
+
+const PROJECT_CONFIG = "project.config.json";
+// 只有显式选作微信根时才允许进入这些构建目录。根内的普通遍历仍使用完整忽略清单。
+const BUILD_ROOTS = new Set(["dist", "build", "unpackage"]);
+
+// 只读固定的公开项目配置，不读取私有配置，也不跟随配置文件链接。
+// 监听器仅保存校验后的目录段，扫描器复用本次内容，避免两次读取不同的根配置。
+export function readProjectRoot(dir) {
+  const file = join(dir, PROJECT_CONFIG);
+  let text;
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { parts: [] };
+    if (stat.isSymbolicLink()) return { error: "项目配置不能是链接", skippedLinks: 1 };
+    if (!stat.isFile()) return { error: "项目配置必须是普通文件" };
+    if (stat.size > MAX_FILE_BYTES) return { error: "项目配置超过 5 MiB", skippedLargeFiles: 1 };
+    text = readFileSync(file, "utf8");
+  } catch { return { error: "项目配置读取失败", readErrors: 1 }; }
+
+  let config;
+  try { config = JSON.parse(text.replace(/^\uFEFF/, "")); }
+  catch { return { error: "项目配置不是有效 JSON" }; }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return { error: "项目配置必须是对象" };
+  const root = config.miniprogramRoot;
+  if (root === undefined || ["", ".", "./"].includes(root)) return { parts: [], text };
+
+  const invalid = { error: "miniprogramRoot 必须是项目内可扫描的相对目录" };
+  if (typeof root !== "string" || root.length > 32768) return invalid;
+  const parts = root.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/$/, "").split("/");
+  for (const [index, part] of parts.entries()) {
+    const name = part.toLowerCase();
+    if (!part || part.startsWith(".") || /[. ]$|[<>:"|?*\x60\p{Cc}\p{Bidi_Control}]/u.test(part) || privateFile(part)
+      || (IGNORE_DIRS.has(name) && !BUILD_ROOTS.has(name)) || (!index && ROOT_ONLY_IGNORE.has(name))) return invalid;
+  }
+  return { parts };
+}
+
+function selectRoot(dir, selection, stats) {
+  if (selection.error) return selection;
+  let root = dir;
+  if (selection.parts.length) stats.entriesVisited++; // project.config.json 在所选源目录外
+  for (const part of selection.parts) {
+    if (stats.entriesVisited >= stats.maxEntries) { stats.truncated = true; return {}; }
+    stats.entriesVisited++;
+    root = join(root, part);
+    let stat;
+    try { stat = lstatSync(root, { throwIfNoEntry: false }); }
+    catch { return { error: "miniprogramRoot 目录不可读", readErrors: 1 }; }
+    if (stat?.isSymbolicLink()) return { error: "miniprogramRoot 不能经过链接或目录联接", skippedLinks: 1 };
+    if (!stat?.isDirectory()) return { error: "miniprogramRoot 目录不存在，请检查构建结果或选择实际源码目录" };
+  }
+  return { root };
+}
 
 function* walk(dir, depth = 0, stats = null) {
   let entries;
@@ -537,10 +590,22 @@ export function scanProject(dir, { maxEntries = MAX_WALK_ENTRIES, evidence = fal
     maxEntries: Math.min(maxEntries, MAX_WALK_ENTRIES),
     truncated: false,
   };
-  for (const { file, size } of walk(dir, 0, walkStats)) {
+  const selection = walkStats.maxEntries > 0 ? readProjectRoot(dir) : { parts: [] };
+  const target = selectRoot(dir, selection, walkStats);
+  if (target.error) {
+    // 配置探测可能先于 walk 遇到拒权。根目录不可读仍须直接失败。
+    opendirSync(dir).closeSync();
+    facts.configErrors.push({ file: PROJECT_CONFIG, reason: target.error });
+    walkStats.readErrors += target.readErrors ?? 0;
+    walkStats.skippedLinks += target.skippedLinks ?? 0;
+    skippedLargeFiles += target.skippedLargeFiles ?? 0;
+  }
+  const rootParts = target.root ? selection.parts : [];
+  const appDirs = new Set();
+  for (const { file, size } of target.root ? walk(target.root, 0, walkStats) : []) {
     if (size > MAX_FILE_BYTES) { skippedLargeFiles++; continue; } // B2：超大文件跳过并计数
     let text;
-    try { text = readFileSync(file, "utf-8"); }
+    try { text = file === join(dir, PROJECT_CONFIG) && selection.text !== undefined ? selection.text : readFileSync(file, "utf-8"); }
     catch {
       walkStats.readErrors++;
       if (isConfigCarrier(basename(file)))
@@ -558,16 +623,26 @@ export function scanProject(dir, { maxEntries = MAX_WALK_ENTRIES, evidence = fal
       facts.configKeys.add(key);
       record("config-key", key);
     } } } : facts;
+    if (isConfigCarrier(basename(file))) appDirs.add(dirname(file));
     parseAppConfig(basename(file), code, rel, configFacts);
+  }
+  if (appDirs.size > 1) {
+    facts.configErrors.push({ file: "miniprogramRoot", reason: "检测到多个小程序配置目录，请分别选择实际源码目录" });
+  } else if (rootParts.length && !appDirs.has(target.root) && !walkStats.truncated) {
+    facts.configErrors.push({ file: PROJECT_CONFIG, reason: "miniprogramRoot 下未找到小程序入口配置，请检查构建结果或选择实际源码目录" });
   }
 
   return {
+    ...(rootParts.length ? { rootParts } : {}),
     filesScanned,
     readErrors: walkStats.readErrors,
     skippedLinks: walkStats.skippedLinks,
     scope: {
       root: resolve(dir),
-      policyVersion: "shipmate-static-v2",
+      // CLI 基线允许文件增删，切换目标应用必须另行使旧坐标不可比。普通项目仍按原策略比较。
+      policyVersion: rootParts.length
+        ? "shipmate-static-v3:" + createHash("sha256").update(rootParts.join("/")).digest("hex")
+        : "shipmate-static-v2",
       filesHash: createHash("sha256").update(JSON.stringify(scannedFiles.sort())).digest("hex"),
       complete: filesScanned > 0 && !skippedLargeFiles && !walkStats.skippedDirs && !walkStats.readErrors && !walkStats.skippedLinks && !walkStats.truncated && !facts.configErrors.length,
     },
