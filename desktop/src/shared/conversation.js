@@ -363,11 +363,11 @@ export function mountConversation(options) {
     return undefined;
   }
 
-  /** @param {ConversationMessage} message @param {Map<number, HTMLDivElement>} [textNodes] */
-  function renderMessage(message, textNodes) {
+  /** @param {ConversationMessage} message @param {Map<number, HTMLElement>} [partNodes] */
+  function renderMessage(message, partNodes) {
     const source = !options.recordOnly && message.role === 'assistant' ? sourceUserMessage(message) : undefined;
     const article = createMessage(documentRef, message, {
-      canRegenerate: Boolean(source), textNodes, writing: message.id === activeAssistantId ? writing : undefined,
+      canRegenerate: Boolean(source), partNodes, writing: message.id === activeAssistantId ? writing : undefined,
     });
     const guideCard = article.querySelector('[data-component="guide-result"]');
     if (guideCard) guideCardResults.set(guideCard, message.structuredResult);
@@ -618,8 +618,8 @@ export function mountConversation(options) {
     settleScroll();
   }
 
-  /** @param {ConversationMessage} message */
-  function patchMessage(message) {
+  /** @param {ConversationMessage} message @param {string} [changedToolId] */
+  function patchMessage(message, changedToolId) {
     if (message.id === activeAssistantId && !isConversationActive(message.status ?? CONVERSATION_STATES.IDLE)) streamInlines = undefined;
     const pending = message.id === activeAssistantId && streamFrame !== null ? new Set(dirtyTextParts) : null;
     if (pending) {
@@ -649,31 +649,36 @@ export function mountConversation(options) {
       ? { anchor: selection.anchorNode, start: selection.anchorOffset, focus: selection.focusNode, end: selection.focusOffset }
       : null;
     // Live process accordions are force-opened; never persist that as a reader choice.
-    const expanded = new Map([.../** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'))]
-      .filter(node => node.dataset.live !== 'true')
-      .map(node => [node.dataset.component, node.open]));
-    // Move the existing text nodes with their selection, code scroll and copy controls.
-    // Only a still-queued frame can have changed their Markdown since the last draw.
-    const textNodes = new Map();
+    const disclosures = new Map();
+    const partNodes = new Map();
+    for (const node of /** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'))) {
+      if (node.dataset.live === 'true') continue;
+      disclosures.set(node.dataset.component, node);
+      // A later call cannot change a settled result. Keep its links, selection and validated rows.
+      const index = Number(node.dataset.partIndex);
+      const part = message.parts?.[index];
+      if (part?.type === 'tool' && part.tool.kind === 'project' && part.tool.toolCallId !== changedToolId
+        && part.tool.state === 'success' && node.dataset.toolState === 'success'
+        && node.dataset.component === `project-tool-${part.tool.toolCallId}`) partNodes.set(index, node);
+    }
+    // Only a still-queued frame can have changed the Markdown since the last draw.
     for (const node of /** @type {NodeListOf<HTMLDivElement>} */ (article.querySelectorAll('.msg__text'))) {
       const index = Number(node.dataset.partIndex);
       const part = message.parts?.[index];
       if (pending?.has(index) && part?.type === 'text') updateMessageText(node, part.text);
-      textNodes.set(index, node);
+      partNodes.set(index, node);
     }
-    const replacement = renderMessage(message, textNodes);
+    const replacement = renderMessage(message, partNodes);
     const previousGuide = article.querySelector('[data-component="guide-result"]');
     const nextGuide = replacement.querySelector('[data-component="guide-result"]');
     if (message.status === 'complete' && previousGuide && nextGuide && guideCardResults.get(previousGuide) === message.structuredResult) nextGuide.replaceWith(previousGuide);
-    const disclosures = /** @type {NodeListOf<HTMLDetailsElement>} */ (replacement.querySelectorAll('details[data-component]'));
-    for (const disclosure of disclosures) {
-      const open = expanded.get(disclosure.dataset.component);
-      if (open !== undefined) disclosure.open = open;
+    for (const detail of /** @type {NodeListOf<HTMLDetailsElement>} */ (replacement.querySelectorAll('details[data-component]'))) {
+      const previous = disclosures.get(detail.dataset.component);
+      // Keep the default auto-open only on the transition into failure.
+      if (previous && previous !== detail && !(detail.dataset.toolState === 'fail' && previous.dataset.toolState !== 'fail')) {
+        detail.open = previous.open;
+      }
     }
-    const details = /** @type {HTMLDetailsElement | null} */ (replacement.querySelector('.tool-details'));
-    if (details && message.tool?.state === 'fail') details.open = true;
-    const projects = /** @type {NodeListOf<HTMLDetailsElement>} */ (replacement.querySelectorAll('[data-component^="project-tool-"]'));
-    for (const detail of projects) if (detail.dataset.toolState === 'fail') detail.open = true;
     article.replaceWith(replacement);
     const nextResult = /** @type {HTMLElement | null} */ (replacement.querySelector('.tool-result-json'));
     if (resultScroll && nextResult) {
@@ -703,9 +708,10 @@ export function mountConversation(options) {
       }
       nextFocus.focus({ preventScroll: true });
     }
-    if (selected?.anchor?.nodeValue && selected.focus?.nodeValue
+    if (selected?.anchor && selected.focus
       && replacement.contains(selected.anchor) && replacement.contains(selected.focus)
-      && selected.start <= selected.anchor.nodeValue.length && selected.end <= selected.focus.nodeValue.length) {
+      && selected.start <= (selected.anchor.nodeValue?.length ?? selected.anchor.childNodes.length)
+      && selected.end <= (selected.focus.nodeValue?.length ?? selected.focus.childNodes.length)) {
       selection?.setBaseAndExtent(selected.anchor, selected.start, selected.focus, selected.end);
     }
     // WebView2 clears the scroll offsets of retained code and table readers during reparenting.
@@ -821,7 +827,7 @@ export function mountConversation(options) {
       if (value.type !== 'tool-input-delta') {
         writing = false;
         emitMessages();
-        patchMessage(current);
+        patchMessage(current, value.toolCallId);
         const running = current.parts.some(item => item.type === 'tool' && item.tool.state === 'running');
         const label = value.type === 'tool-input-start' ? '正在准备项目工具…'
           : running ? '正在运行项目工具…'
@@ -1275,6 +1281,8 @@ export function mountConversation(options) {
       const details = /** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'));
       for (const node of details) {
         const { component } = node.dataset;
+        // Closed is the running default. Saving it would suppress a first failure on another page.
+        if (node.dataset.toolState === 'running' && !node.open) continue;
         if (component !== undefined && node.dataset.live !== 'true') regions.disclosures.push({ messageId, component, open: Boolean(node.open) });
       }
     }
