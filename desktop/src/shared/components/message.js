@@ -163,15 +163,19 @@ function createProjectToolCard(doc, tool, context) {
   const title = element(doc, 'span', 'tool-details__title', tool.label);
   header.append(title, badge(doc, imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : state));
   const body = element(doc, 'div', 'tool-details__body');
-  body.append(element(doc, 'p', 'tool-identity', imported ? '导入历史 · 尚未核验本机报告' : '项目只读工具 · 打开报告前将核验本机记录'));
+  if (imported) body.append(element(doc, 'p', 'tool-identity', '导入历史 · 尚未核验本机报告'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
     const result = /** @type {AgentResult} */ (context.result);
     const count = result.truncated ? `摘要 ${result.items.length}/${result.itemCount} 项` : `共 ${result.itemCount} 项`;
     title.append(element(doc, 'span', 'tool-details__count', count));
+    const blockers = imported || result.kind !== 'check' ? 0 : result.items.filter(item => item.severity === 'blocker').length;
+    if (blockers) title.append(element(doc, 'span', 'tool-details__blockers', `${result.truncated ? '摘要中含' : '含'} ${blockers} 条阻断规则`));
     if (result.scopeComplete === false) title.append(element(doc, 'span', 'tool-details__notice', '扫描范围不完整'));
     body.append(element(doc, 'strong', '', result.title), element(doc, 'p', 'tool-output-message', result.summary));
-    body.append(element(doc, 'p', 'component-caption', `共 ${result.itemCount} 项${result.truncated ? ' · 当前展示部分摘要' : ''} · 项目版本 ${result.projectRevision} · 事实版本 ${result.contextRevision}`));
+    body.append(element(doc, 'p', 'component-caption', `${result.truncated ? '仅展示部分摘要 · ' : ''}项目版本 ${result.projectRevision} · 事实版本 ${result.contextRevision}`));
     if (result.scopeComplete === false) body.append(element(doc, 'p', 'component-caption', '本次扫描范围不完整，请在报告中核对限制。'));
+    const open = action(doc, '查找并核验本机报告', 'open-artifact', context.messageId || '');
+    open.dataset.artifactId = result.artifactId; body.append(open);
     const items = element(doc, 'ul', 'structured-result__issues');
     for (const item of result.items) {
       const row = element(doc, 'li', 'structured-result__issue');
@@ -188,9 +192,7 @@ function createProjectToolCard(doc, tool, context) {
       items.append(row);
     }
     if (result.items.length) body.append(items);
-    const open = action(doc, '查找并核验本机报告', 'open-artifact', context.messageId || '');
-    open.dataset.artifactId = result.artifactId; body.append(open);
-    body.append(element(doc, 'p', 'component-caption', imported ? '以上为备份中的历史摘要，不证明本机已执行或报告仍存在。会话备份不包含完整本机成果；如无法找到，请在原设备导出报告，或关联项目后重新检查。' : '以上为工具返回的摘要；本机成果关联将在打开时核验，不能替代人工核对。'));
+    body.append(element(doc, 'p', 'component-caption', imported ? '以上为备份中的历史摘要，不证明本机已执行或报告仍存在。会话备份不包含完整本机成果；如无法找到，请在原设备导出报告，或关联项目后重新检查。' : '只读工具摘要，打开时核验本机记录。请人工核对结果。'));
   } else if (tool.state === 'success') {
     title.append(element(doc, 'span', 'tool-details__notice', '摘要不可用'));
     body.append(element(doc, 'p', 'tool-output-message', '工具已结束，未收到格式有效的结果摘要。'));
