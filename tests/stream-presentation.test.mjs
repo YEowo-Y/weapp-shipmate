@@ -89,3 +89,22 @@ test('running message and tool indicators use text without redundant spinner gra
     assert.ok(indicator.textContent.length > 0);
   }
 });
+
+test('a stopped trace distinguishes cancellation from a failed tool and keeps the partial reply', () => {
+  const message = createMessage(documentStub(), {
+    id: 'interrupted', role: 'assistant', status: 'stopped', text: '已读取首页路径。',
+    live: { providerId: 'custom', model: 'local' }, trace: { state: 'stopped', runId: 1 },
+    parts: [
+      { type: 'tool', tool: { label: '读取配置', state: 'fail', kind: 'project' } },
+      { type: 'text', text: '已读取首页路径。' },
+      { type: 'tool', tool: { label: '核对文件', state: 'canceled', kind: 'project' } },
+    ],
+  });
+  const nodes = descendants(message);
+  const steps = nodes.filter(node => node.className === 'run-trace__step');
+  assert.deepEqual(steps.map(step => step.dataset.phase), ['success', 'error', 'stopped', 'success', 'stopped']);
+  assert.match(steps[2].textContent, /未收到结果/);
+  assert.equal(steps[3].textContent, '已收到部分回复');
+  assert.match(steps[4].textContent, /已停止接收，后台取消未确认/);
+  assert.equal(nodes.find(node => node.className === 'run-trace').open, false);
+});
