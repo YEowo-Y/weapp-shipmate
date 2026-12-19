@@ -191,6 +191,36 @@ desktopTest('artifact lookup verifies project, successful run, artifact, kind an
   assert.match(app.nodes.get('#desktopConversationStatus').textContent, /原设备导出报告.*重新检查/);
 });
 
+desktopTest('verified report rejection forwards the original control without announcing an open reader', async () => {
+  const artifact = nativeArtifact(), anchor = {}, opened = [];
+  const app = harness({ invoke: async () => artifact });
+  await app.mount({ onOpenArtifact: (value, trigger) => { opened.push([value, trigger]); return false; } });
+  const options = app.getOptions(); options.onSessionChange(selected());
+  await options.conversationOptions.onOpenArtifact('artifact-a', expectedArtifact, anchor);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][0], artifact);
+  assert.equal(opened[0][1], anchor);
+  const feedback = app.nodes.get('#desktopConversationStatus').textContent;
+  assert.match(feedback, /当前无法打开.*重试/);
+  assert.doesNotMatch(feedback, /已核验并打开/);
+});
+
+desktopTest('a slower verified report cannot replace a newer reader or its announcement', async () => {
+  const pending = new Map(), opened = [];
+  const app = harness({ invoke: (_command, { artifactId }) => new Promise(resolve => pending.set(artifactId, resolve)) });
+  await app.mount({ onOpenArtifact: artifact => { opened.push(artifact.id); return true; } });
+  const options = app.getOptions(); options.onSessionChange(selected());
+  const open = options.conversationOptions.onOpenArtifact;
+  const first = open('artifact-a', expectedArtifact, {});
+  const second = open('artifact-b', { ...expectedArtifact, runId: 'run-b' }, {});
+  pending.get('artifact-b')({ ...nativeArtifact(), id: 'artifact-b', runId: 'run-b' }); await second;
+  const status = app.nodes.get('#desktopConversationStatus');
+  status.textContent = '新报告状态';
+  pending.get('artifact-a')(nativeArtifact()); await first;
+  assert.deepEqual(opened, ['artifact-b']);
+  assert.equal(status.textContent, '新报告状态');
+});
+
 desktopTest('late exact report lookup cannot open or overwrite status after switching or destruction', async () => {
   for (const action of ['switch', 'destroy']) {
     let resolve, notifyRead; const opened = [], calls = [];
