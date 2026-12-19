@@ -21,7 +21,7 @@ import { renderMessageText } from './message-markdown.js';
 /** @typedef {import('../guide-contract.js').GuideResult} GuideResult */
 /** @typedef {{ result?: unknown; error?: SessionMessage['error']; messageId?: string; provenance?: SessionMessage['provenance'] }} ToolCardContext */
 /** @typedef {Omit<NonNullable<SessionMessage['trace']>, 'kind'> & { kind?: 'guide' | 'model' }} RunTrace */
-/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: boolean }} TraceStep */
+/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: boolean; tool?: boolean }} TraceStep */
 
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
@@ -160,28 +160,45 @@ function createProjectToolCard(doc, tool, context) {
   const header = element(doc, 'summary', 'tool-details__header');
   header.append(toolIndicator(doc, tool.state));
   const state = tool.state === 'canceled' ? { label: '未收到结果', tone: 'neutral' } : getToolPresentation(tool.state);
-  header.append(element(doc, 'span', 'tool-details__title', tool.label), badge(doc, imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : state));
+  const title = element(doc, 'span', 'tool-details__title', tool.label);
+  header.append(title, badge(doc, imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : state));
   const body = element(doc, 'div', 'tool-details__body');
   body.append(element(doc, 'p', 'tool-identity', imported ? '导入历史 · 尚未核验本机报告' : '项目只读工具 · 打开报告前将核验本机记录'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
     const result = /** @type {AgentResult} */ (context.result);
+    const count = result.truncated ? `摘要 ${result.items.length}/${result.itemCount} 项` : `共 ${result.itemCount} 项`;
+    title.append(element(doc, 'span', 'tool-details__count', count));
+    if (result.scopeComplete === false) title.append(element(doc, 'span', 'tool-details__notice', '扫描范围不完整'));
     body.append(element(doc, 'strong', '', result.title), element(doc, 'p', 'tool-output-message', result.summary));
     body.append(element(doc, 'p', 'component-caption', `共 ${result.itemCount} 项${result.truncated ? ' · 当前展示部分摘要' : ''} · 项目版本 ${result.projectRevision} · 事实版本 ${result.contextRevision}`));
     if (result.scopeComplete === false) body.append(element(doc, 'p', 'component-caption', '本次扫描范围不完整，请在报告中核对限制。'));
     const items = element(doc, 'ul', 'structured-result__issues');
     for (const item of result.items) {
       const row = element(doc, 'li', 'structured-result__issue');
-      row.append(element(doc, 'span', '', `${item.ruleId} · ${item.title}`));
+      row.dataset.severity = item.severity;
+      const level = { blocker: '阻断', warning: '警告', info: '提示', error: '错误' }[item.severity];
+      const copy = element(doc, 'span', 'structured-result__copy');
+      copy.append(element(doc, 'span', 'structured-result__title', item.title), element(doc, 'small', '', item.ruleId));
+      row.append(element(doc, 'span', 'tool-details__level', level), copy);
       if (item.sourceUrl) {
-        const link = element(doc, 'a', '', '来源'); link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; row.append(link);
+        const link = element(doc, 'a', '', '来源');
+        link.setAttribute('aria-label', `查看 ${item.ruleId} 的来源`);
+        link.href = item.sourceUrl; link.target = '_blank'; link.rel = 'noopener noreferrer'; row.append(link);
       }
       items.append(row);
     }
-    body.append(items);
+    if (result.items.length) body.append(items);
     const open = action(doc, '查找并核验本机报告', 'open-artifact', context.messageId || '');
     open.dataset.artifactId = result.artifactId; body.append(open);
     body.append(element(doc, 'p', 'component-caption', imported ? '以上为备份中的历史摘要，不证明本机已执行或报告仍存在。会话备份不包含完整本机成果；如无法找到，请在原设备导出报告，或关联项目后重新检查。' : '以上为工具返回的摘要；本机成果关联将在打开时核验，不能替代人工核对。'));
-  } else body.append(element(doc, 'p', 'tool-output-message', context.error?.message || (tool.state === 'canceled' ? '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。' : tool.state === 'fail' ? '工具未完成，请查看执行错误。' : '等待本机工具返回结果…')));
+  } else if (tool.state === 'success') {
+    title.append(element(doc, 'span', 'tool-details__notice', '摘要不可用'));
+    body.append(element(doc, 'p', 'tool-output-message', '工具已结束，未收到格式有效的结果摘要。'));
+  } else {
+    const message = tool.state === 'canceled' ? '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。'
+      : tool.state === 'fail' ? context.error?.message || '工具未完成，请查看执行错误。' : '等待本机工具返回结果…';
+    body.append(element(doc, 'p', 'tool-output-message', message));
+  }
   card.append(header, body); return card;
 }
 
@@ -371,7 +388,7 @@ export function getTraceSteps(message, writing) {
     const canceled = part.tool.state === 'canceled';
     const label = part.tool.kind === 'project' && canceled ? '未收到结果' : getToolPresentation(part.tool.state).label;
     const phase = canceled ? 'stopped' : getToolPhase(part.tool.state).phase;
-    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase });
+    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase, tool: part.tool.kind === 'project' });
   }
   if (live) {
     if (!steps.some(step => step.phase === 'running')) {
@@ -404,19 +421,37 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   const summary = element(doc, 'summary');
   const indicator = element(doc, 'span', 'run-trace__indicator');
   indicator.setAttribute('aria-hidden', 'true');
-  summary.append(indicator, element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')), createIcon(doc, 'chevron-right', 'run-trace__chevron'));
+  const label = element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model'));
+  summary.append(indicator, label);
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
     const list = element(doc, 'ol', 'run-trace__steps');
     list.setAttribute('aria-label', '公开执行步骤');
+    let calls = 0, failed = 0, stopped = 0;
     for (const step of steps) {
+      if (step.tool) {
+        calls++;
+        if (step.phase === 'error') failed++;
+        if (step.phase === 'stopped') stopped++;
+      }
       const item = element(doc, 'li', 'run-trace__step', step.label);
       item.dataset.phase = step.phase;
       if (step.reply) item.dataset.reply = 'true';
       list.append(item);
     }
+    if (calls > 1 || failed || stopped || imported) {
+      const info = [];
+      if (imported) info.push('导入历史 · 未核验');
+      if (calls > 1) info.push(`${calls} 次工具请求`);
+      if (failed) info.push(`${failed} 次失败`);
+      if (stopped) info.push(`${stopped} 次未收到结果`);
+      const tools = element(doc, 'span', 'run-trace__tools', info.join(' · '));
+      if (failed) tools.dataset.tone = 'danger';
+      summary.append(tools);
+    }
     body.append(list);
   }
+  summary.append(createIcon(doc, 'chevron-right', 'run-trace__chevron'));
   card.append(summary, body);
   body.append(element(doc, 'p', 'run-trace__source', `运行 #${trace.runId} · ${imported ? '导入历史 · 未核验' : live ? `真实模型 · ${live.providerId} · ${live.label || live.model}` : trace.kind === 'guide' ? '本机规则工具' : trace.kind === 'model' ? '真实模型' : '本地演示'} · 会话记录，不含可恢复的执行检查点`));
   return card;
@@ -450,9 +485,9 @@ export function createMessageActions(doc, message, { canRegenerate = false } = {
 /**
  * @param {Document} doc
  * @param {RenderMessage} message
- * @param {{ canRegenerate?: boolean; textNodes?: Map<number, HTMLDivElement>; writing?: boolean }} [options]
+ * @param {{ canRegenerate?: boolean; partNodes?: Map<number, HTMLElement>; writing?: boolean }} [options]
  */
-export function createMessage(doc, message, { canRegenerate = false, textNodes, writing } = {}) {
+export function createMessage(doc, message, { canRegenerate = false, partNodes, writing } = {}) {
   const article = element(doc, 'article', `msg ${message.role === 'user' ? 'msg--user' : 'msg--agent'} msg--${message.status || 'complete'}`);
   article.dataset.component = 'message';
   article.dataset.messageId = message.id;
@@ -484,17 +519,14 @@ export function createMessage(doc, message, { canRegenerate = false, textNodes, 
     if (message.tool) content.push({ type: 'tool', tool: message.tool, result: message.structuredResult, error: message.error });
   }
   content.forEach((part, index) => {
-    let node;
-    if (part.type === 'text') {
-      node = textNodes?.get(index);
-      if (!node) {
-        node = element(doc, 'div', 'msg__text');
-        node.dataset.role = message.role;
-        node.dataset.messageId = message.id;
-        node.dataset.partIndex = String(index);
-        updateMessageText(node, part.text);
-      }
-    } else if (part.type === 'tool') {
+    let node = partNodes?.get(index);
+    if (!node && part.type === 'text') {
+      node = element(doc, 'div', 'msg__text');
+      node.dataset.role = message.role;
+      node.dataset.messageId = message.id;
+      node.dataset.partIndex = String(index);
+      updateMessageText(node, part.text);
+    } else if (!node && part.type === 'tool') {
       node = createToolCard(doc, part.tool, { result: part.result, error: part.error, messageId: message.id, provenance: message.provenance });
     }
     if (node) {

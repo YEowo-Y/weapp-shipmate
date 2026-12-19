@@ -2248,6 +2248,57 @@ test('tool follow-up is announced while the reader stays on a previous page', as
   app.view.destroy();
 });
 
+test('a tool failure opens once even off-page and respects the reader on terminal updates', async () => {
+  for (const readEarlier of [false, true]) {
+    let active, reject;
+    const app = harness(longConversation(), { requireModel: true,
+      transport: args => { active = args; return new Promise((_, fail) => { reject = fail; }); } });
+    app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+    app.view.submit({ input: '逐步检查' }); await flushLive();
+    const first = () => app.list.querySelector('[data-component="project-tool-one"]');
+    active.onToolEvent({ type: 'tool-input-start', toolCallId: 'one', toolName: 'project_read' });
+    active.onToolEvent({ type: 'tool-input-available', toolCallId: 'one', toolName: 'project_read', input: { kind: 'check', query: '' } });
+    assert.equal(first().open, false);
+    if (readEarlier) {
+      app.view.focusMessage('message-1');
+      assert.equal(first(), null);
+    }
+    active.onToolEvent({ type: 'tool-output-error', toolCallId: 'one', errorText: '工具未完成' });
+    if (readEarlier) app.jumpButton.dispatch('click');
+    assert.equal(first().open, true);
+    first().open = false;
+    reject(new Error('工具未完成')); await flushLive();
+    assert.equal(app.view.getMessages().at(-1).status, 'error');
+    assert.equal(first().open, false);
+    assert.equal(app.list.querySelector('.run-trace__tools').textContent, '1 次失败');
+    app.view.focusMessage('message-1');
+    app.jumpButton.dispatch('click');
+    assert.equal(first().open, false);
+    app.view.destroy();
+  }
+});
+
+test('project cards report bounded coverage and never offer malformed summaries as local results', () => {
+  const tool = { kind: 'project', toolCallId: 'first', state: 'success', label: '检查当前项目' };
+  const item = { ruleId: 'example.rule', title: '请核对', severity: 'warning', sourceUrl: 'https://example.org/rule' };
+  const result = { schemaVersion: 1, kind: 'check', runId: 'r', artifactId: 'a', title: '检查报告', summary: '说明',
+    itemCount: 12, items: [item], truncated: true, scopeComplete: false, projectRevision: 1, contextRevision: 0 };
+  const message = { id: 'm', role: 'assistant', status: 'complete', text: '', provenance: 'imported',
+    parts: [{ type: 'tool', tool, result }, { type: 'tool', tool: { ...tool, toolCallId: 'second' },
+      result: { ...result, items: [{ ...item, sourceUrl: 'javascript:invalid', title: '不可显示' }] } }] };
+  const app = harness([message]);
+  const [valid, invalid] = app.list.querySelectorAll('.tool-details');
+  assert.match(valid.querySelector('summary').textContent, /摘要 1\/12 项.*扫描范围不完整.*未核验/);
+  const row = valid.querySelector('.structured-result__issue');
+  assert.match(row.textContent, /警告.*请核对.*example\.rule/);
+  assert.equal(row.querySelector('a').getAttribute('aria-label'), '查看 example.rule 的来源');
+  assert.equal(row.querySelector('a').rel, 'noopener noreferrer');
+  assert.match(invalid.querySelector('summary').textContent, /摘要不可用/);
+  assert.doesNotMatch(invalid.textContent, /等待|不可显示|查找并核验|12 项/);
+  assert.equal(invalid.querySelector('a'), null);
+  app.view.destroy();
+});
+
 test('project agent preserves ordered multi-tool facts and text, opens local artifact, and stops only pending tools', async () => {
   const clock = frameClock();
   let active;
@@ -2265,6 +2316,15 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   assert.deepEqual(visibleParts(), ['先检查']);
   active.onToolEvent({ type: 'tool-input-available', toolCallId: 'one', toolName: 'project_read', input: { kind: 'check', query: '' } });
   active.onToolEvent({ type: 'tool-output-available', toolCallId: 'one', output: result });
+  const settled = app.list.querySelector('[data-component="project-tool-one"]');
+  assert.match(settled.querySelector('summary').textContent, /共 0 项/);
+  assert.equal(app.list.querySelector('.run-trace__tools'), null);
+  settled.open = true;
+  const title = settled.querySelector('.tool-details__title');
+  title.childNodes = title.children;
+  const selections = [];
+  app.list.ownerDocument.getSelection = () => ({ rangeCount: 1, isCollapsed: false, anchorNode: title, anchorOffset: 1,
+    focusNode: title, focusOffset: 0, setBaseAndExtent(...args) { selections.push(args); } });
   active.onDelta('再说明', { textId: 't2' });
   active.onDelta('。', { textId: 't1' });
   assert.equal(clock.frames.size, 1);
@@ -2272,6 +2332,10 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   assert.deepEqual(visibleParts(), ['先检查。', '再说明']);
   active.onToolEvent({ type: 'tool-input-start', toolCallId: 'two', toolName: 'project_read' });
   active.onDelta('补充', { textId: 't2' });
+  assert.ok(app.list.querySelector('[data-component="project-tool-one"]') === settled);
+  assert.equal(settled.open, true);
+  assert.deepEqual(selections.at(-1), [title, 1, title, 0]);
+  assert.equal(app.list.querySelector('.run-trace__tools').textContent, '2 次工具请求');
   const message = app.view.getMessages().at(-1);
   assert.deepEqual(message.parts.map(part => part.type), ['text', 'tool', 'text', 'tool']);
   assert.equal(message.parts[2].text, '再说明补充');
@@ -2280,6 +2344,8 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   app.view.stop();
   assert.equal(message.parts[1].tool.state, 'success');
   assert.equal(message.parts[3].tool.state, 'canceled');
+  assert.ok(app.list.querySelector('[data-component="project-tool-one"]') === settled);
+  assert.equal(app.list.querySelector('.run-trace__tools').textContent, '2 次工具请求 · 1 次未收到结果');
   active.onToolEvent({ type: 'tool-output-available', toolCallId: 'two', output: result });
   assert.equal(message.parts[3].tool.state, 'canceled');
   assert.match(app.list.textContent, /未收到结果/);
