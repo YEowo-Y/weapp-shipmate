@@ -77,7 +77,7 @@ export async function checkResultTrust({ run, checked, click, fill, find, inspec
       await selectHistory(title);
       await click('[data-action="open-artifact"]');
       await until(async () => /无法|未找到|不匹配|不属于|缺少/.test(await text('#desktopConversationStatus')), `${title} recovery feedback`);
-      assert.equal(await inspect('return document.querySelector("#desktop-tools").open'), false);
+      assert.equal(await inspect('return document.querySelector("#desktop-tools").open || document.querySelector("#desktop-report-reader").open'), false);
       await until(feedbackVisible, 'recovery feedback visible without jump control overlap');
     }
     await screenshot('trust-reference-recovery');
@@ -89,11 +89,13 @@ export async function checkResultTrust({ run, checked, click, fill, find, inspec
   await checked('A matching imported reference opens the actual native report while the imported summary remains labelled', async () => {
     await selectHistory('验收：可核验成果');
     await click('[data-action="open-artifact"]');
-    await until(() => inspect('return document.querySelector("#desktop-tools").open'), 'verified actual local report opens');
-    assert.ok((await text('#report')).length > 50);
-    assert.doesNotMatch(await text('#report'), /这是外部备份携带的摘要/);
+    await until(() => inspect('return document.querySelector("#desktop-report-reader").open && !document.querySelector("#desktop-tools").open'), 'verified actual local report opens directly');
+    const original = await text('#report-reader-original .report-markdown');
+    assert.ok(original.length > 50);
+    assert.doesNotMatch(original, /这是外部备份携带的摘要/);
     await screenshot('trust-verified-local-report');
-    await click('#desktop-tools-close');
+    await click('#report-reader-dismiss');
+    await until(() => inspect('return document.activeElement === document.querySelector("[data-action=open-artifact]")'), 'matching imported reference regains focus');
     assert.match(await text('[data-component^="project-tool-"]'), /导入/);
   });
   await checked('Imported provenance survives native restart without replaying tools or restoring permissions', async () => {
@@ -115,7 +117,7 @@ export async function checkResultTrust({ run, checked, click, fill, find, inspec
     await selectHistory('验收：未归属历史');
     await click('[data-action="open-artifact"]');
     await until(async () => /项目|归属/.test(await text('#desktopConversationStatus')), 'unassigned recovery guidance');
-    assert.equal(await inspect('return document.querySelector("#desktop-tools").open'), false);
+    assert.equal(await inspect('return document.querySelector("#desktop-tools").open || document.querySelector("#desktop-report-reader").open'), false);
     assert.equal(requests.length, requestCount);
     errors.push(...await inspect('return window.__trustErrors || []'));
     assert.deepEqual(errors, []);
