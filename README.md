@@ -64,6 +64,8 @@ node bin/weapp-shipmate.mjs guide --subject 个人 --no-sensitive --domain --no-
 
 主体支持个人、个体户/个体工商户和企业。`--sensitive` / `--domain` / `--payment`表示确认涉及，`--no-*`表示明确否，不确定则不传；同一事实的正反开关不能同时传。`--include-drafts`显式包含草案规则；`--checklist`与`--blockers-only`仍保留解析和扫描范围等检查限制。
 
+如果所选项目的 `project.config.json` 用 `miniprogramRoot` 指向子目录，预检只扫描该目录。例如配置为 `dist/weapp/` 时，请先构建微信端，报告中的证据路径仍从所选项目目录算起。切换目标目录后需重新生成基线。目录缺失、路径越界、经过链接或发现多个小程序配置目录时，报告会标明扫描范围不完整。多应用仓库可分别选择各应用的源码目录运行预检。
+
 自动化检查可通过 `check --fail-on` 选择退出阈值。默认遇 blocker 退出 2；显式指定阈值时，命中项数量同时写入 stderr，stdout 输出完整的所选格式报告。
 
 | 阈值 | 触发退出 2 的发现项 |
