@@ -1733,6 +1733,27 @@ test('upward user scroll during a pending viewport resize is never pulled to the
   assert.equal(app.view.getViewState().followLatest, false);
 });
 
+test('a full-page report temporarily hiding the conversation preserves the earlier reading position', () => {
+  let resize;
+  const app = harness(turns(), { documentView: { ResizeObserver: class {
+    constructor(callback) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  } } });
+  const article = app.list.children[0];
+  article.getBoundingClientRect = () => app.scroll.clientWidth ? { top: -40, bottom: 260 } : { top: 0, bottom: 0 };
+  app.scroll.clientWidth = 700; app.scroll.clientHeight = 400; app.scroll.scrollHeight = 2400;
+  resize([]);
+  app.scroll.scrollTop = 700; app.scroll.dispatch('scroll');
+  app.scroll.clientWidth = 0; app.scroll.clientHeight = 0; app.scroll.scrollHeight = 0;
+  resize([]);
+  app.scroll.clientWidth = 700; app.scroll.clientHeight = 400; app.scroll.scrollHeight = 2400;
+  resize([]);
+  assert.equal(app.scroll.scrollTop, 700);
+  assert.equal(app.view.getViewState().followLatest, false);
+  app.view.destroy();
+});
+
 test('width reflow preserves the visible message anchor while reading earlier content', () => {
   let observer;
   class ResizeObserver {
@@ -2375,7 +2396,9 @@ test('imported legacy tool lookup passes the schema-validated run association wi
   assert.match(app.list.textContent, /导入历史/);
   assert.match(app.list.textContent, /查找并核验本机报告/);
   app.action('open-artifact', message.id); await flushLive();
-  assert.deepEqual(opened, [['artifact-1', { runId: 'run-1', kind: 'check', projectRevision: 1, contextRevision: 2 }]]);
+  const trigger = app.list.querySelectorAll('[data-action]').find(node => node.dataset.action === 'open-artifact');
+  assert.equal(opened[0][2], trigger);
+  assert.deepEqual(opened[0].slice(0, 2), ['artifact-1', { runId: 'run-1', kind: 'check', projectRevision: 1, contextRevision: 2 }]);
   assert.equal(app.view.getMessages()[0].provenance, 'imported');
   assert.doesNotMatch(app.list.textContent, /完整报告保存在本机|以上为工具事实摘要/);
   app.view.destroy();

@@ -54,7 +54,7 @@ export { CONVERSATION_STATES, createConversationController, createDemoPlan };
  *   onMessagesChange?: (messages: ConversationMessage[]) => void;
  *   onCopy?: (message: ConversationMessage, ok: boolean) => void;
  *   onEdit?: (message: ConversationMessage) => void;
- *   onOpenArtifact?: (artifactId: string, expected: ArtifactReference) => Promise<void> | void;
+ *   onOpenArtifact?: (artifactId: string, expected: ArtifactReference, trigger: HTMLElement) => Promise<void> | void;
  * }} ConversationOptions
  */
 
@@ -326,6 +326,8 @@ export function mountConversation(options) {
     // Wait for the visible composer height before resolving a legacy offset.
     if (pendingLegacyView) return true;
     if (!viewportResized()) return false;
+    // A workspace page hides the conversation. Its zero-sized box is not a reflow.
+    if (!scroll.clientWidth && !scroll.clientHeight) return true;
     settleScroll();
     return true;
   }
@@ -1135,7 +1137,7 @@ export function mountConversation(options) {
         announce('正在查找并核验本机报告…');
         Promise.resolve().then(() => {
           if (!options.onOpenArtifact) throw new Error('Artifact host unavailable');
-          return options.onOpenArtifact(result.artifactId, { runId: result.runId, kind: result.kind, projectRevision: result.projectRevision, contextRevision: result.contextRevision });
+          return options.onOpenArtifact(result.artifactId, { runId: result.runId, kind: result.kind, projectRevision: result.projectRevision, contextRevision: result.contextRevision }, control);
         }).catch(() => {
           if (!destroyed) announce('无法打开本机报告，请从项目历史中重试。');
         });

@@ -17,7 +17,7 @@ export function runProjectTool(kind, input = {}, { includePreflightEvidence = fa
   let result, preflightEvidence;
   if (kind === "check") {
     if (typeof input.directory !== "string" || !input.directory.trim()) throw new Error("预检需要项目目录");
-    const onEvidence = includePreflightEvidence === true ? report => { preflightEvidence = projectPreflightEvidence(report); } : undefined;
+    const onEvidence = includePreflightEvidence === true ? (report, rootParts) => { preflightEvidence = projectPreflightEvidence(report, rootParts); } : undefined;
     result = runCheck(input.directory, { subjectType: input.subject || undefined, onEvidence });
   } else if (kind === "guide") {
     result = runGuide({ subject_type: input.subject || undefined, business_type: facts.businessType,

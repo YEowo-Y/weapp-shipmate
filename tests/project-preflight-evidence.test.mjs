@@ -23,6 +23,32 @@ function bundledTool(kind, input) {
   return run.stdout;
 }
 
+test("one isolated project worker preserves CLI output and request boundaries", t => {
+  const directory = temporaryProject(t);
+  fs.writeFileSync(join(directory, "index.js"), "wx.getLocation({});");
+  const requests = [
+    ["1", "guide", { subject: "personal" }],
+    ["2", "check", { directory, includePreflightEvidence: true }],
+    ["3", "explain", { query: "诱导分享\n换行" }],
+    ["4", "check", { directory }],
+    ["5", "explain", { query: "" }],
+  ];
+  const run = spawnSync(process.execPath, ["src/project-tool.mjs", "--worker"], {
+    input: requests.map(request => JSON.stringify(request) + "\n").join(""), encoding: "utf8", timeout: 10000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.stdout.split("\n");
+  for (const [id, kind, input] of requests) {
+    const success = id !== "5";
+    assert.deepEqual(JSON.parse(lines.shift()), [id, success]);
+    const output = lines.shift();
+    if (success) assert.equal(output, bundledTool(kind, input));
+    else assert.match(JSON.parse(output), /拒因/);
+  }
+  assert.deepEqual(lines, [""]);
+});
+
 test("desktop positions come from one scan and leave the saved report byte-identical", t => {
   const directory = temporaryProject(t);
   const entry = join(directory, "页面.js");
@@ -57,6 +83,18 @@ test("desktop positions come from one scan and leave the saved report byte-ident
   const serialized = JSON.stringify(preflightEvidence);
   assert.doesNotMatch(serialized, /synthetic-source-marker|secret-hidden\.js|outside\.js|wx\.getLocation|https:\/\//u);
   assert.ok(Buffer.byteLength(serialized) <= 16 * 1024);
+});
+
+test("selected build positions stay relative to the opened project in the live receipt", t => {
+  const directory = temporaryProject(t);
+  fs.mkdirSync(join(directory, "dist/weapp"), { recursive: true });
+  fs.writeFileSync(join(directory, "project.config.json"), '{"miniprogramRoot":"dist/weapp/"}');
+  fs.writeFileSync(join(directory, "dist/weapp/app.json"), "{}");
+  fs.writeFileSync(join(directory, "dist/weapp/app.js"), "wx.getLocation()");
+  const { preflightEvidence, ...saved } = runProjectTool("check", { directory }, { includePreflightEvidence: true });
+  const item = preflightEvidence.items.find(row => row.ruleId === "privacy.getLocation");
+  assert.deepEqual(item.locations, [{ file: "dist/weapp/app.js", line: 1 }]);
+  assert.deepEqual(saved, runProjectTool("check", { directory }));
 });
 
 test("only a strictly opted in bundled check emits a receipt sibling", t => {

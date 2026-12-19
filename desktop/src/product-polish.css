@@ -526,16 +526,16 @@
   .desktop-app [data-component="run-trace"][open]::details-content { block-size: auto; }
 }
 
-/* 8c. Tool call cards: running → success | error (fail or user stop). */
+/* 8c. Keep the execution rows quiet. Details and failures carry the extra emphasis. */
 .desktop-app .tool-details[data-tool-phase] {
-  margin: var(--ds-space-3) 0; overflow: hidden;
-  border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-lg); background: var(--ds-raised);
+  margin: var(--ds-space-1) 0;
+  border: 1px solid transparent; border-radius: var(--ds-radius-md); background: transparent;
   transition: border-color var(--ds-dur-state) var(--ds-ease-standard);
 }
-.desktop-app .tool-details[data-tool-phase] > summary { min-height: 40px; padding: 6px var(--ds-space-3); border-radius: 0; }
+.desktop-app .tool-details[data-tool-phase] > summary { min-height: var(--ds-control-md); padding: var(--ds-space-1) var(--ds-space-2); border-radius: var(--ds-radius-md); }
 .desktop-app .tool-details[data-tool-phase] > summary:hover { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase] > summary:focus-visible { outline-offset: -3px; }
-.desktop-app .tool-details[data-tool-phase][open] > summary { border-bottom: 1px solid var(--ds-hairline); }
+.desktop-app .tool-details[data-tool-phase][open] > summary { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase] .tool-details__title {
   flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--ds-space-2);
   color: var(--ds-ink-1); font-size: var(--ds-text-ui-strong); font-weight: var(--ds-weight-medium);
@@ -546,8 +546,15 @@
 }
 .desktop-app .tool-details__count { color: var(--ds-ink-3); }
 .desktop-app .tool-details__notice { color: var(--ds-warning); }
+.desktop-app .tool-details__blockers { color: var(--ds-danger); }
+.desktop-app .tool-details [data-action="open-artifact"] {
+  margin-block: var(--ds-space-1); padding-inline: var(--ds-space-3);
+  border-color: var(--ds-hairline-strong); border-radius: var(--ds-radius-md);
+  color: var(--ds-ink-1); background: var(--ds-raised); font-weight: var(--ds-weight-medium);
+}
+.desktop-app .tool-details [data-action="open-artifact"]:hover { background: var(--ds-hover); }
 .desktop-app .tool-details .structured-result__issues {
-  margin-block: var(--ds-space-3); border-bottom: 1px solid var(--ds-hairline);
+  margin-block: var(--ds-space-2) var(--ds-space-3); border-bottom: 1px solid var(--ds-hairline);
 }
 .desktop-app .tool-details .structured-result__issue {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: var(--ds-space-3);
@@ -564,22 +571,30 @@
   text-decoration: underline; text-underline-offset: 0.2em; text-decoration-color: var(--ds-hairline-strong);
 }
 .desktop-app .tool-details .structured-result__issue a:hover { color: var(--ds-ink-1); text-decoration-color: currentColor; }
-.desktop-app .tool-details[data-tool-phase] .tool-details__body { margin: 0; padding: 10px 14px var(--ds-space-3); border-left: 0; }
+.desktop-app .tool-details[data-tool-phase] .tool-details__body {
+  margin: var(--ds-space-2) var(--ds-space-2) var(--ds-space-3) var(--ds-space-4);
+  padding: var(--ds-space-1) 0 var(--ds-space-1) var(--ds-space-4);
+  border-left: 1px solid var(--ds-hairline-strong);
+}
+.desktop-app .tool-details .tool-identity { margin-block-end: var(--ds-space-2); }
+.desktop-app .tool-details .structured-result__copy small {
+  font-family: var(--ds-font-mono); font-size: var(--ds-text-meta);
+  overflow-wrap: anywhere; color: var(--ds-ink-3);
+}
 .desktop-app .tool-details[data-tool-phase] .component-status {
   max-width: 40%; text-wrap: balance; text-align: center;
   padding: 1px var(--ds-space-2); border-radius: var(--ds-radius-pill);
   font-size: var(--ds-text-caption); font-weight: var(--ds-weight-medium);
 }
 .desktop-app .tool-details__pulse { width: 8px; height: 8px; flex: none; margin: 0 5px; border-radius: 50%; background: var(--ds-accent); }
-.desktop-app .tool-details[data-tool-phase="running"] { border-color: var(--ds-hairline-strong); }
+.desktop-app .tool-details[data-tool-phase="running"] > summary { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase="running"] > summary :is(.tool-details__title, .component-status) {
   animation: none; background-image: none; -webkit-text-fill-color: currentColor;
 }
 .desktop-app .tool-details[data-tool-phase="running"] .component-status { background: var(--ds-accent-soft); color: var(--ds-accent-hover); }
 /* success */
-.desktop-app .tool-details[data-tool-phase="success"][open] { border-color: var(--ds-hairline-strong); }
 .desktop-app .tool-details[data-tool-phase="success"] .tool-details__icon { color: var(--ds-success); }
-.desktop-app .tool-details[data-tool-phase="success"] .component-status[data-tone="success"] { background: var(--ds-success-soft); color: var(--ds-success); }
+.desktop-app .tool-details[data-tool-phase="success"] .component-status[data-tone="success"] { background: transparent; color: var(--ds-ink-3); }
 /* error: failed is loud, a user stop is quiet */
 .desktop-app .tool-details[data-settle="failed"] { border-color: color-mix(in srgb, var(--ds-danger) 40%, var(--ds-hairline)); }
 .desktop-app .tool-details[data-settle="failed"] .tool-details__icon { color: var(--ds-danger); }
