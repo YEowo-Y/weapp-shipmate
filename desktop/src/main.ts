@@ -484,16 +484,17 @@ function mountDesktop() {
       void Promise.resolve(openUrl(url)).catch(() => setStatus("无法打开系统浏览器，请手动复制链接核对。", "error"));
     },
   });
+  function openSavedReport(artifact: Artifact, anchor: HTMLElement | null, returnToRecord?: (anchor: HTMLElement) => boolean) {
+    if (busy || !reader || artifact.projectId !== projects?.getActiveId() || !workspace.close()) return false;
+    if (returnToRecord) repair?.close();
+    showArtifact(artifact);
+    reader.open(anchor, returnToRecord);
+    return reader.element.open;
+  }
   repair = mountProjectRepair({
     getProjectId: () => projects?.getActiveId() ?? null,
     isBusy: () => busy,
-    onReadReport: (artifact, anchor, returnToRecord) => {
-      if (busy || !reader || artifact.projectId !== projects?.getActiveId() || !workspace.close()) return false;
-      repair?.close();
-      showArtifact(artifact);
-      reader.open(anchor, returnToRecord);
-      return reader.element.open;
-    },
+    onReadReport: openSavedReport,
     onRecheck: async projectId => {
       if (busy || projects?.getActiveId() !== projectId) throw new Error('当前项目已改变或正在运行，请返回原项目后重新预检。');
       const artifact = await run('run_check');
@@ -667,7 +668,11 @@ function mountDesktop() {
   const sessionsReady = mountDesktopSessions({
     onOpenDataSettings: () => { window.setTimeout(() => preferences?.open($('#desktop-preferences-open'), 'data'), 0); },
     onOpenSettings: anchor => preferences?.open(anchor, 'models'),
-    onOpenArtifact: artifact => { showArtifact(artifact); tools.open($("#desktop-project-manage"), $("#report")); },
+    onOpenArtifact: (artifact, trigger) => {
+      // The user may have moved elsewhere while the native lookup was pending.
+      if (workspace.current || document.querySelector('dialog:modal') || !trigger.isConnected || !trigger.getClientRects().length) return false;
+      return openSavedReport(artifact, trigger);
+    },
     onToolResults: async () => { await projects?.refresh(); },
   }).then(value => { sessions = value; updateCopyControl(); return value; });
   const showResults = (trigger = $('#desktop-results-open')) => {
