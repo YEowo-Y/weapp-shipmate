@@ -23,8 +23,8 @@
   --composer-hover:var(--cds-fill-ghost-hover);
   --composer-border:var(--border);
   width:100%; max-width:var(--conversation-reading-width); margin:0 auto;
-  padding:var(--cds-composer-padding); gap:var(--cds-composer-gap);
-  border:0; border-radius:var(--cds-radius-composer);
+  padding:var(--ds-space-4) var(--ds-space-3) var(--ds-space-3); gap:var(--ds-space-2);
+  border:0; border-radius:var(--ds-radius-composer);
   /* Draw the hairline inside the box without a second shadow or a layout change. */
   outline:1px solid var(--ds-hairline); outline-offset:-1px;
   box-shadow:var(--cds-shadow-composer);
@@ -45,12 +45,14 @@
     transition-property:box-shadow;
   }
 }
-#desktopComposer .agent-composer__input { min-height:var(--cds-composer-input-min); padding:0; font-size:var(--ds-text-input); line-height:1.4; }
+#desktopComposer .agent-composer__input { min-height:var(--ds-control-sm); padding:0 var(--ds-space-2); }
+#desktopComposer .agent-composer__actions { gap:var(--ds-space-1); }
 #desktopComposer .agent-composer__permission { display:none; }
 #desktopComposer .agent-composer :is(.agent-composer__add, .agent-composer__model, .agent-composer__send) { height:var(--cds-button-icon-size); min-height:var(--cds-button-icon-size); }
 #desktopComposer .agent-composer :is(.agent-composer__add, .agent-composer__send) { width:var(--cds-button-icon-size); }
-#desktopComposer .agent-composer__add { border-radius:8px; }
-#desktopComposer .agent-composer__model { max-width:min(360px,80%); border-radius:8px; font-size:var(--ds-text-ui); }
+#desktopComposer .agent-composer__add { border-radius:var(--ds-radius-pill); background:var(--ds-sunken); }
+#desktopComposer .agent-composer__model { max-width:min(360px,80%); border-radius:var(--ds-radius-pill); font-size:var(--ds-text-ui); }
+#desktopComposer :is(.agent-composer__add, .agent-composer__model):is(:hover:not(:disabled), [aria-expanded="true"]) { background:var(--ds-selected); }
 .desktop-conversation [data-component="message"].msg--user { max-width:var(--cds-message-bubble-measure); }
 .desktop-conversation .msg--user .msg__text { padding:var(--cds-message-bubble-pad-y) var(--cds-message-bubble-pad-x); border-radius:var(--cds-personal-bubble-radius); background:var(--ds-selected); }
 .desktop-conversation [data-component="message"]:not(.msg--user) { padding-inline:var(--cds-assistant-message-text-inset); }
