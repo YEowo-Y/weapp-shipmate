@@ -21,7 +21,7 @@ import { renderMessageText } from './message-markdown.js';
 /** @typedef {import('../guide-contract.js').GuideResult} GuideResult */
 /** @typedef {{ result?: unknown; error?: SessionMessage['error']; messageId?: string; provenance?: SessionMessage['provenance'] }} ToolCardContext */
 /** @typedef {Omit<NonNullable<SessionMessage['trace']>, 'kind'> & { kind?: 'guide' | 'model' }} RunTrace */
-/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase']; reply?: boolean }} TraceStep */
+/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: boolean }} TraceStep */
 
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
@@ -368,8 +368,10 @@ export function getTraceSteps(message, writing) {
   const steps = [{ label: '已接收请求', phase: 'success' }];
   for (const part of parts) {
     if (part.type !== 'tool' || !part.tool?.state || !TOOL_STATES.has(part.tool.state)) continue;
-    const label = part.tool.kind === 'project' && part.tool.state === 'canceled' ? '未收到结果' : getToolPresentation(part.tool.state).label;
-    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase: getToolPhase(part.tool.state).phase });
+    const canceled = part.tool.state === 'canceled';
+    const label = part.tool.kind === 'project' && canceled ? '未收到结果' : getToolPresentation(part.tool.state).label;
+    const phase = canceled ? 'stopped' : getToolPhase(part.tool.state).phase;
+    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase });
   }
   if (live) {
     if (!steps.some(step => step.phase === 'running')) {
@@ -381,7 +383,7 @@ export function getTraceSteps(message, writing) {
     const partial = message.live && (message.status === 'stopped' || message.status === 'error');
     steps.push({ label: partial ? '已收到部分回复' : '已生成回答', phase: 'success' });
   }
-  if (message.status === 'stopped') steps.push({ label: message.live ? '已停止接收，后台取消未确认' : '已停止', phase: 'error' });
+  if (message.status === 'stopped') steps.push({ label: message.live ? '已停止接收，后台取消未确认' : '已停止', phase: 'stopped' });
   if (message.status === 'error' || message.error) steps.push({ label: '本次执行未完成', phase: 'error' });
   return steps;
 }
@@ -402,7 +404,6 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   const summary = element(doc, 'summary');
   const indicator = element(doc, 'span', 'run-trace__indicator');
   indicator.setAttribute('aria-hidden', 'true');
-  indicator.append(element(doc, 'span'), element(doc, 'span'), element(doc, 'span'));
   summary.append(indicator, element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')), createIcon(doc, 'chevron-right', 'run-trace__chevron'));
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
