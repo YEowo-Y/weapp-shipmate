@@ -455,7 +455,19 @@
 .desktop-app [data-component="run-trace"][data-live="true"] {
   background: transparent; border-color: transparent; margin-top: var(--ds-space-1);
 }
-.desktop-app [data-component="run-trace"][data-live="true"] > summary { cursor: default; padding-inline: 0; }
+.desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) > summary { cursor: default; padding-inline: 0; }
+.desktop-app [data-component="run-trace"][data-progress] {
+  min-width: 0;
+  margin-inline-start: calc(-1 * var(--ds-space-2));
+}
+.desktop-app [data-component="run-trace"][data-progress] > summary { padding-inline: var(--ds-space-2); }
+.desktop-app [data-progress] > summary:hover { background: var(--ds-sunken); }
+.desktop-app .run-trace__phase {
+  min-width: 0; overflow-wrap: anywhere;
+  color: var(--ds-ink-2); font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
+}
+.desktop-app [data-progress]:not([open]) .run-trace__label,
+.desktop-app [data-progress][open] .run-trace__phase { display: none; }
 .desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body {
   border: 0; padding: 0;
 }
@@ -476,7 +488,7 @@
 }
 .desktop-app .run-trace__tools[data-tone="danger"],
 .desktop-app .run-trace__step[data-phase="error"] { color: var(--ds-danger); }
-.desktop-app [data-component="run-trace"][data-live="true"] .run-trace__chevron { visibility: hidden; }
+.desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) .run-trace__chevron { visibility: hidden; }
 .desktop-app .run-trace__chevron { color: var(--ds-ink-3); }
 .desktop-app .run-trace__indicator { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ds-ink-3); }
 .desktop-app [data-tone="success"] > summary .run-trace__indicator { background: var(--ds-success); }
@@ -514,7 +526,36 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .desktop-app[data-motion="system"] .run-trace__chevron { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
-  .desktop-app[data-motion="system"] [data-live="true"] .run-trace__indicator { animation: ds-live-turn 1s linear infinite; }
+  .desktop-app[data-motion="system"] [data-live="true"]:not([data-progress]) .run-trace__indicator { animation: ds-live-turn 1s linear infinite; }
+}
+.desktop-app [data-progress="tool"] .run-trace__indicator { color: var(--ds-ink-2); border: none; border-radius: 0; }
+@media (forced-colors: none) {
+  .desktop-app [data-progress] span.run-trace__indicator {
+    border: none; background: repeating-conic-gradient(var(--ds-ink-2) 0deg 18deg, transparent 18deg 36deg);
+    mask-image: radial-gradient(circle, transparent 22%, black 28%);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* Like assistant-ui's tw-shimmer, move the band, not the text background.
+     A single label remains legible without a mask. Let new prose take over on first ink. */
+  @supports (-webkit-mask-clip: text) {
+    .desktop-app[data-motion="system"] :is([data-progress="waiting"], [data-progress="tool"]) .run-trace__phase {
+      position: relative; overflow: hidden; color: var(--ds-ink-3);
+      -webkit-mask-image: linear-gradient(black, black); -webkit-mask-clip: text;
+    }
+    .desktop-app[data-motion="system"] :is([data-progress="waiting"], [data-progress="tool"]) .run-trace__phase::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(105deg, transparent 8%, var(--ds-ink-1) 42% 58%, transparent 92%);
+      transform: translateX(-100%); animation: ds-agent-sweep 1.6s ease-in-out;
+    }
+  }
+  .desktop-app[data-motion="system"] [data-progress="writing"] .run-trace__indicator { animation: ds-reply-pulse 1.6s ease-in-out; }
+  .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-arriving) { color: var(--ds-ink-3); }
+  .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-settling) { color: var(--ds-ink-2); }
+}
+@keyframes ds-agent-sweep { to { transform: translateX(100%); } }
+@keyframes ds-reply-pulse {
+  50% { transform: scale(.84) rotate(36deg); opacity: .72; }
 }
 @keyframes ds-live-turn { to { transform: rotate(1turn); } }
 /* Upstream animates grid-template-rows 0fr→1fr; native <details> uses ::details-content. */
