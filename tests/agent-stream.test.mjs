@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { streamAgentResponse, validateAgentRequest } from '../desktop/server/agent-stream.mjs';
+import { readAgentStream } from '../desktop/src/shared/chat-transport.js';
+import { agentProviderFixtures } from './fixtures/provider-agent-streams.mjs';
 import { pinProviderEndpoints } from './helpers/provider-env.mjs';
 
 // Must run before the first client factory call in this file. Without it,
@@ -26,10 +28,14 @@ function response(events, fragmented = false) {
   const bytes = Buffer.from(sse(events)); let offset = 0;
   return new Response(fragmented ? new ReadableStream({ pull(controller) { if (offset === bytes.length) controller.close(); else controller.enqueue(bytes.subarray(offset, ++offset)); } }) : bytes, { headers: { 'content-type': 'text/event-stream' } });
 }
-async function run(options = {}, value = body) {
+async function runStream(options = {}, value = body) {
   let text = '';
   const sink = { destroyed: false, writeHead() {}, write(chunk) { text += chunk; }, end() {} };
   await streamAgentResponse(sink, 'test-key', value, { requestId: 'request-1', projectToolRunner: async () => output, fetchImpl: async () => response(textEvents('你好')), ...options });
+  return text;
+}
+async function run(options, value) {
+  const text = await runStream(options, value);
   return text.split('\n').filter(line => line.startsWith('data: ') && line !== 'data: [DONE]').map(line => JSON.parse(line.slice(6)));
 }
 
@@ -159,3 +165,53 @@ test('versioned deterministic agent evaluation cases (protocol fixtures, not liv
     assert.ok(!JSON.stringify(events).includes('sensitive native failure'), entry.id);
   }
 });
+
+const trajectories = JSON.parse(readFileSync(new URL('./fixtures/agent-trajectories-v1.json', import.meta.url), 'utf8'));
+assert.equal(trajectories.version, 1);
+const providers = {
+  openai: { model: body.model, stream: ({ input, callId, text }) => input ? toolEvents(input, callId) : textEvents(text) },
+  ...agentProviderFixtures,
+};
+for (const [providerId, fixture] of Object.entries(providers)) {
+  for (const scenario of trajectories.cases) {
+    test(`${providerId}: agent trajectory v1 / ${scenario.id}`, async () => {
+      const controller = new AbortController();
+      const steps = trajectories.inputs.map((input, index) => ({ input, callId: `call-${index + 1}` }));
+      const results = steps.map(({ input, callId }) => ({
+        ...output, kind: input.kind, runId: `run-${callId}`, artifactId: `report-${callId}`,
+        scopeComplete: null, summary: `LOCAL_ONLY_${input.kind}`,
+      }));
+      const calls = [], visibleToModel = [];
+      const stream = await runStream({
+        providerId, signal: controller.signal,
+        fetchImpl: async (_, init) => {
+          const step = steps[visibleToModel.length];
+          visibleToModel.push(results.filter(result => init.body.includes(result.summary)).map(result => result.kind));
+          return response(fixture.stream({ ...step, text: '任务完成' }));
+        },
+        projectToolRunner: async ({ input, toolCallId }) => {
+          calls.push({ input, callId: toolCallId });
+          if (calls.length === 2 && scenario.secondTool === 'fail') throw Object.assign(new Error('PRIVATE_TOOL_FAILURE'), { code: 'tool_failed' });
+          if (calls.length === 2 && scenario.secondTool === 'stop') { controller.abort(); return new Promise(() => {}); }
+          return results[calls.length - 1];
+        },
+      }, { model: fixture.model, messages: [{ role: 'user', content: trajectories.prompt }], agent: { ...body.agent, shareResults: scenario.shareResults } });
+      assert.deepEqual(calls, steps);
+      assert.deepEqual(visibleToModel, scenario.visibleToModel);
+      assert.doesNotMatch(stream, /PRIVATE_TOOL_FAILURE/);
+
+      // Read the actual SSE envelope, including the terminal event after a server-side abort.
+      const tools = [], text = [];
+      const read = readAgentStream(new Response(stream).body, new AbortController().signal, delta => text.push(delta), event => tools.push(event));
+      if (scenario.terminal === 'finish') await read;
+      else {
+        await assert.rejects(read, scenario.terminal === 'stopped' ? /已停止项目助手/ : /本地项目工具未完成/);
+        assert.doesNotMatch(stream, /"type":"finish"/);
+      }
+      assert.equal(text.join(''), scenario.terminal === 'finish' ? '任务完成' : '');
+      assert.deepEqual(tools.filter(e => e.type === 'tool-input-available').map(e => ({ input: e.input, callId: e.toolCallId })), steps);
+      assert.deepEqual(tools.filter(e => e.type === 'tool-output-available').map(e => e.output), results.slice(0, scenario.resultCount));
+      assert.deepEqual(tools.filter(e => e.type === 'tool-output-error').map(e => e.toolCallId), scenario.terminal === 'failed' ? [steps[1].callId] : []);
+    });
+  }
+}
