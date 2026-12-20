@@ -829,7 +829,7 @@ export function mountConversation(options) {
       const value = event.toolEvent;
       let part = current.parts.find(part => part.type === 'tool' && part.tool.toolCallId === value.toolCallId);
       if (!part && ['tool-input-start', 'tool-input-available', 'tool-input-error'].includes(value.type)) {
-        part = { type: 'tool', tool: { name: AGENT_TOOL_NAME, kind: 'project', toolCallId: value.toolCallId, state: 'running', label: '正在准备项目只读工具' } };
+        part = { type: 'tool', tool: { name: AGENT_TOOL_NAME, kind: 'project', toolCallId: value.toolCallId, state: 'running', label: '项目只读工具' } };
         current.parts.push(part);
       }
       if (part?.type !== 'tool') return;
