@@ -147,7 +147,7 @@ test('model replies keep one status disclosure before the stream and share Lucid
   };
   for (const [status, icon, state, toolIcon] of [
     ['working', 'loader-circle', 'running', 'clock'],
-    ['streaming', 'loader-circle', 'success', 'check'],
+    ['streaming', 'pencil', 'success', 'check'],
     ['complete', 'check', 'success', 'check'],
     ['error', 'circle-alert', 'fail', 'circle-alert'],
     ['stopped', 'square', 'canceled', 'square'],
