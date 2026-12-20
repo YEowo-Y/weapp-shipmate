@@ -21,7 +21,7 @@ import { renderMessageText } from './message-markdown.js';
 /** @typedef {import('../guide-contract.js').GuideResult} GuideResult */
 /** @typedef {{ result?: unknown; error?: SessionMessage['error']; messageId?: string; provenance?: SessionMessage['provenance'] }} ToolCardContext */
 /** @typedef {Omit<NonNullable<SessionMessage['trace']>, 'kind'> & { kind?: 'guide' | 'model' }} RunTrace */
-/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: boolean; tool?: boolean }} TraceStep */
+/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: 'waiting' | 'writing'; tool?: boolean; pending?: string }} TraceStep */
 
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
@@ -367,9 +367,9 @@ export function createApprovalCard(doc, review, { messageId = '' } = {}) {
   return card;
 }
 
-// Process accordion adapted from open-claude-ui ThinkingAccordion (MIT): while the run
-// is live it stays open and cannot be collapsed (no viewport jumps); once settled it
-// folds back and the user owns the toggle. It lists only public execution steps —
+// Process accordion adapted from open-claude-ui ThinkingAccordion (MIT).
+// The model's current public step fits in the summary. The reader can expand
+// the complete timeline without interrupting the stream. As before,
 // private model reasoning is intentionally never published to the UI.
 const LIVE_RUN_STATES = new Set(['working', 'streaming']);
 const TOOL_STATES = new Set(['running', 'success', 'fail', 'canceled']);
@@ -390,13 +390,16 @@ export function getTraceSteps(message, writing) {
     const canceled = part.tool.state === 'canceled';
     const label = part.tool.kind === 'project' && canceled ? '未收到结果' : getToolPresentation(part.tool.state).label;
     const phase = canceled ? 'stopped' : getToolPhase(part.tool.state).phase;
-    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase, tool: part.tool.kind === 'project' });
+    const tool = part.tool.kind === 'project';
+    // The card already names the tool. Show what the run is waiting for.
+    const pending = tool && phase === 'running' ? (part.tool.parameters ? '等待本机返回结果' : '等待模型提供参数') : undefined;
+    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase, tool, pending });
   }
   if (live) {
     if (!steps.some(step => step.phase === 'running')) {
       const waiting = !message.live ? '正在准备' : steps.length > 1 ? '等待模型继续回复' : '等待模型回复';
       const started = writing ?? (parts.at(-1)?.type !== 'tool' && Boolean(message.text?.trim()));
-      steps.push({ label: started ? '正在撰写回答' : waiting, phase: 'running', reply: true });
+      steps.push({ label: started ? '正在撰写回答' : waiting, phase: 'running', reply: started ? 'writing' : 'waiting' });
     }
   } else if (message.text?.trim() || parts.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim())) {
     const partial = message.live && (message.status === 'stopped' || message.status === 'error');
@@ -419,12 +422,18 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   card.dataset.state = trace.state;
   card.dataset.tone = getRunPresentation(trace.state).tone;
   card.dataset.live = String(running);
-  card.open = running;
+  const current = running && live && steps.find(step => step.phase === 'running');
+  if (current) card.dataset.progress = current.reply ?? 'tool';
+  card.open = running && !current;
   const summary = element(doc, 'summary');
-  const indicator = element(doc, 'span', 'run-trace__indicator');
+  const indicator = current && current.tool
+    ? createIcon(doc, 'activity', 'run-trace__indicator')
+    : element(doc, 'span', 'run-trace__indicator');
   indicator.setAttribute('aria-hidden', 'true');
   const label = element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model'));
-  summary.append(indicator, label);
+  summary.append(indicator);
+  if (current) summary.append(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
+  summary.append(label);
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
     const list = element(doc, 'ol', 'run-trace__steps');
