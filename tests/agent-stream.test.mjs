@@ -28,9 +28,12 @@ function response(events, fragmented = false) {
   const bytes = Buffer.from(sse(events)); let offset = 0;
   return new Response(fragmented ? new ReadableStream({ pull(controller) { if (offset === bytes.length) controller.close(); else controller.enqueue(bytes.subarray(offset, ++offset)); } }) : bytes, { headers: { 'content-type': 'text/event-stream' } });
 }
-async function runStream(options = {}, value = body) {
+async function runStream({ onEvent, ...options } = {}, value = body) {
   let text = '';
-  const sink = { destroyed: false, writeHead() {}, write(chunk) { text += chunk; }, end() {} };
+  const sink = { destroyed: false, writeHead() {}, end() {}, write(chunk) {
+    text += chunk;
+    if (onEvent && chunk !== 'data: [DONE]\n\n') onEvent(JSON.parse(chunk.slice(6)));
+  } };
   await streamAgentResponse(sink, 'test-key', value, { requestId: 'request-1', projectToolRunner: async () => output, fetchImpl: async () => response(textEvents('你好')), ...options });
   return text;
 }
@@ -182,8 +185,15 @@ for (const [providerId, fixture] of Object.entries(providers)) {
         scopeComplete: null, summary: `LOCAL_ONLY_${input.kind}`,
       }));
       const calls = [], visibleToModel = [];
+      // The SDK can begin local execution before its input reaches the public stream.
+      // Reproduce stopping with the second request visible, regardless of microtask order.
+      let markSubmitted;
+      const submitted = new Promise(resolve => { markSubmitted = resolve; });
       const stream = await runStream({
-        providerId, signal: controller.signal,
+        providerId, signal: controller.signal, timeoutMs: 5000,
+        onEvent(event) {
+          if (event.type === 'tool-input-available' && event.toolCallId === steps[1].callId) markSubmitted();
+        },
         fetchImpl: async (_, init) => {
           const step = steps[visibleToModel.length];
           visibleToModel.push(results.filter(result => init.body.includes(result.summary)).map(result => result.kind));
@@ -192,7 +202,11 @@ for (const [providerId, fixture] of Object.entries(providers)) {
         projectToolRunner: async ({ input, toolCallId }) => {
           calls.push({ input, callId: toolCallId });
           if (calls.length === 2 && scenario.secondTool === 'fail') throw Object.assign(new Error('PRIVATE_TOOL_FAILURE'), { code: 'tool_failed' });
-          if (calls.length === 2 && scenario.secondTool === 'stop') { controller.abort(); return new Promise(() => {}); }
+          if (calls.length === 2 && scenario.secondTool === 'stop') {
+            await submitted;
+            controller.abort();
+            return new Promise(() => {});
+          }
           return results[calls.length - 1];
         },
       }, { model: fixture.model, messages: [{ role: 'user', content: trajectories.prompt }], agent: { ...body.agent, shareResults: scenario.shareResults } });
