@@ -51,14 +51,12 @@ function applyToolPhase(card, state) {
   card.dataset.toolPhase = phase;
   card.dataset.settle = settle;
 }
-/** @param {Document} doc @param {MessageTool['state']} state */
-function toolIndicator(doc, state) {
-  const iconName = state && state !== 'running' ? { success: 'check', fail: 'circle-alert', canceled: 'square' }[state] : undefined;
-  if (iconName) return createIcon(doc, iconName, 'tool-details__icon');
-  const pulse = element(doc, 'span', 'tool-details__pulse');
-  pulse.setAttribute('aria-hidden', 'true');
-  return pulse;
-}
+// The run owns the only spinner. A pending tool is waiting for a result.
+const statusIcons = {
+  idle: 'clock', working: 'loader-circle', streaming: 'loader-circle', running: 'clock',
+  complete: 'check', success: 'check', error: 'circle-alert', fail: 'circle-alert',
+  stopped: 'square', canceled: 'square',
+};
 /** @param {Document} doc @param {{ label: string; tone: string }} presentation */
 function badge(doc, presentation) {
   const node = element(doc, 'span', 'component-status', presentation.label);
@@ -98,7 +96,7 @@ export function createToolCard(doc, tool, context = {}) {
   applyToolPhase(card, tool.state);
   card.open = tool.state === 'fail';
   const header = element(doc, 'summary', 'tool-details__header');
-  header.append(toolIndicator(doc, tool.state));
+  if (tool.state !== 'running') header.append(createIcon(doc, statusIcons[tool.state], 'tool-details__icon'));
   header.append(element(doc, 'span', 'tool-details__title', tool.label), badge(doc, view));
   const body = element(doc, 'div', 'tool-details__body');
   body.append(element(doc, 'p', 'tool-identity', imported ? '导入历史 · 工具输出未在本机核验' : `${tool.name || 'demo_preflight'} · ${tool.kind === 'guide' ? '本机已收录规则 · 未扫描项目' : '只读本地演示'}`));
@@ -158,10 +156,14 @@ function createProjectToolCard(doc, tool, context) {
   applyToolPhase(card, tool.state);
   card.open = tool.state === 'fail';
   const header = element(doc, 'summary', 'tool-details__header');
-  header.append(toolIndicator(doc, tool.state));
+  if (tool.state) header.append(createIcon(doc, statusIcons[tool.state], 'tool-details__icon'));
   const state = tool.state === 'canceled' ? { label: '未收到结果', tone: 'neutral' } : getToolPresentation(tool.state);
+  const preparing = tool.state === 'running' && !tool.parameters && !imported;
   const title = element(doc, 'span', 'tool-details__title', tool.label);
-  header.append(title, badge(doc, imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : tool.state === 'running' ? { label: '请求本机执行', tone: 'neutral' } : state));
+  const status = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' }
+    : tool.state === 'running' ? { label: preparing ? '准备中' : '请求本机执行', tone: 'neutral' } : state;
+  header.append(title, badge(doc, status));
+  header.append(createIcon(doc, 'chevron-right', 'tool-details__chevron'));
   const body = element(doc, 'div', 'tool-details__body');
   if (imported) body.append(element(doc, 'p', 'tool-identity', '导入历史 · 尚未核验本机报告'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
@@ -198,7 +200,8 @@ function createProjectToolCard(doc, tool, context) {
     body.append(element(doc, 'p', 'tool-output-message', '工具已结束，未收到格式有效的结果摘要。'));
   } else {
     const message = tool.state === 'canceled' ? '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。'
-      : tool.state === 'fail' ? context.error?.message || '工具未完成，请查看执行错误。' : '等待本机工具返回结果…';
+      : tool.state === 'fail' ? context.error?.message || '工具未完成，请查看执行错误。'
+      : preparing ? '等待模型提供参数，工具尚未启动。' : '等待本机工具返回结果…';
     body.append(element(doc, 'p', 'tool-output-message', message));
   }
   card.append(header, body); return card;
@@ -393,7 +396,8 @@ export function getTraceSteps(message, writing) {
     const tool = part.tool.kind === 'project';
     // The card already names the tool. Show what the run is waiting for.
     const pending = tool && phase === 'running' ? (part.tool.parameters ? '等待本机返回结果' : '等待模型提供参数') : undefined;
-    steps.push({ label: `${part.tool.label || '工具'} · ${label}`, phase, tool, pending });
+    const status = pending && !part.tool.parameters ? '准备中' : label;
+    steps.push({ label: `${part.tool.label || '工具'} · ${status}`, phase, tool, pending });
   }
   if (live) {
     if (!steps.some(step => step.phase === 'running')) {
@@ -426,10 +430,7 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   if (current) card.dataset.progress = current.reply ?? 'tool';
   card.open = running && !current;
   const summary = element(doc, 'summary');
-  const indicator = current && current.tool
-    ? createIcon(doc, 'activity', 'run-trace__indicator')
-    : element(doc, 'span', 'run-trace__indicator');
-  indicator.setAttribute('aria-hidden', 'true');
+  const indicator = createIcon(doc, statusIcons[trace.state], 'run-trace__indicator');
   const label = element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model'));
   summary.append(indicator);
   if (current) summary.append(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
@@ -545,8 +546,11 @@ export function createMessage(doc, message, { canRegenerate = false, partNodes, 
       parts.append(node);
     }
   });
+  // Keep the model's disclosure in one place as text and tools arrive.
+  const trace = message.trace && createRunTrace(doc, { ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind }, message.live, getTraceSteps(message, writing), imported);
+  if (trace && message.live) article.append(trace);
   article.append(parts);
-  if (message.role === 'assistant') {
+  if (message.role === 'assistant' && !(trace && message.live)) {
     const progress = element(doc, 'div', 'message-progress');
     progress.setAttribute('aria-hidden', 'true');
     progress.hidden = !isLiveRun(message.status);
@@ -585,7 +589,7 @@ export function createMessage(doc, message, { canRegenerate = false, partNodes, 
     if (!message.record && message.error.retryable) error.append(action(doc, '重试本次请求', 'retry', message.id));
     article.append(error);
   }
-  if (message.trace) article.append(createRunTrace(doc, { ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind }, message.live, getTraceSteps(message, writing), imported));
+  if (trace && !message.live) article.append(trace);
   if (!report) article.append(createMessageActions(doc, message, { canRegenerate }));
   return article;
 }
