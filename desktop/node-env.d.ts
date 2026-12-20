@@ -50,6 +50,8 @@ declare function clearTimeout(id: any): void;
 declare function setInterval(cb: (...args: any[]) => void, ms?: number): any;
 declare function clearInterval(id: any): void;
 declare function fetch(input: string | URL | Request, init?: any): Promise<any>;
+interface Performance { now(): number }
+declare var performance: Performance;
 
 declare class Headers {
   constructor(init?: any);
@@ -135,6 +137,9 @@ declare module 'node:crypto' {
   export function randomBytes(size: number): Buffer;
   export function randomUUID(): string;
   export function timingSafeEqual(a: ArrayBufferView, b: ArrayBufferView): boolean;
+}
+declare module 'node:diagnostics_channel' {
+  export function channel(name: string): { readonly hasSubscribers: boolean; publish(message: unknown): void };
 }
 declare module 'node:fs' {
   export function existsSync(path: string | URL): boolean;
