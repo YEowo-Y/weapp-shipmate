@@ -4,6 +4,7 @@ import { createMessage, updateMessageText } from '../desktop/design-previews/com
 import { createPreviewDocument } from './helpers/preview-dom.mjs';
 import { createStreamReveal } from '../desktop/src/shared/components/stream-reveal.js';
 import { iconMarkup } from '../desktop/design-previews/components/icons.js';
+import { iconNodes } from '../desktop/src/shared/components/lucide-icons.js';
 
 function textHost() { return createPreviewDocument().createElement('div'); }
 
@@ -134,6 +135,44 @@ test('running message and tool indicators use text without redundant spinner gra
     const indicator = nodes.find(node => node.className === className);
     assert.equal(descendants(indicator).some(node => node.tag === 'svg'), false);
     assert.ok(indicator.textContent.length > 0);
+  }
+});
+
+test('model replies keep one status disclosure before the stream and share Lucide icons with tools', () => {
+  const checkIcon = (node, name) => {
+    assert.equal(node.tag, 'svg');
+    assert.equal(node.attributes['aria-hidden'], 'true');
+    assert.equal(node.attributes.focusable, 'false');
+    assert.deepEqual(node.children.map(child => [child.tag, child.attributes]), iconNodes[name]);
+  };
+  for (const [status, icon, state, toolIcon] of [
+    ['working', 'loader-circle', 'running', 'clock'],
+    ['streaming', 'loader-circle', 'success', 'check'],
+    ['complete', 'check', 'success', 'check'],
+    ['error', 'circle-alert', 'fail', 'circle-alert'],
+    ['stopped', 'square', 'canceled', 'square'],
+  ]) {
+    const message = createMessage(documentStub(), {
+      id: 'reply', role: 'assistant', status, text: '核对结果',
+      live: { model: 'local', providerId: 'custom' }, trace: { state: status, runId: 3 },
+      parts: [
+        { type: 'tool', tool: { kind: 'project', toolCallId: 'one', label: '检查项目', state } },
+        { type: 'text', text: '核对结果' },
+      ],
+    });
+    const trace = message.children.find(node => node.dataset.component === 'run-trace');
+    const body = message.children.find(node => node.className === 'msg__parts');
+    assert.equal(message.children.indexOf(trace) + 1, message.children.indexOf(body));
+    assert.equal(descendants(message).some(node => node.className === 'message-progress'), false);
+    const header = trace.children[0], tool = body.children[0].children[0];
+    checkIcon(header.children[0], icon);
+    checkIcon(tool.children[0], toolIcon);
+    for (const summary of [header, tool]) checkIcon(summary.children.at(-1), 'chevron-right');
+    if (state === 'running') {
+      assert.match(body.children[0].textContent, /等待模型提供参数/);
+      assert.doesNotMatch(message.textContent, /请求本机执行|等待本机工具返回结果|执行中/);
+    }
+    assert.equal(body.children[1].textContent, '核对结果');
   }
 });
 
