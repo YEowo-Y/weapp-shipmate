@@ -432,7 +432,7 @@
 /* Keyboard focus rings on a faded scroller must stay fully visible. */
 .desktop-app [data-scroll-fade]:focus-visible { -webkit-mask-image: none; mask-image: none; }
 
-/* 8b. Only the live record moves. The steps keep their own static status marks. */
+/* 8b. One run indicator above the model's text and tool parts. */
 .desktop-app [data-component="message"]:is(.msg--working, .msg--streaming) [data-component="run-trace"] { display: block; }
 .desktop-app [data-component="message"]:has([data-component="run-trace"][data-live="true"]) .message-progress { display: none; }
 .desktop-app [data-component="run-trace"] {
@@ -456,22 +456,33 @@
   background: transparent; border-color: transparent; margin-top: var(--ds-space-1);
 }
 .desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) > summary { cursor: default; padding-inline: 0; }
-.desktop-app [data-component="run-trace"][data-progress] {
-  min-width: 0;
+.desktop-app [data-component="run-trace"][data-progress] { min-width: 0; }
+.desktop-app [data-component="run-trace"]:has(+ .msg__parts) { margin-top: var(--ds-space-1); }
+.desktop-app .run-trace + .msg__parts:not(:empty) { margin-top: var(--ds-space-2); }
+/* An out-of-flow caret marks the last prose line even when the header
+   has scrolled away. It adds no selectable characters or wrapping width. */
+.desktop-app .run-trace[data-progress="writing"] + .msg__parts > .msg__text:last-child { position: relative; }
+.desktop-app .run-trace[data-progress="writing"] + .msg__parts :is(
+  .msg__text:last-child > :is(p, h1, h2, h3, h4, h5, h6),
+  .msg__text:last-child > blockquote:last-child > p,
+  .msg__text:last-child > :is(ol, ul):last-child > li:not(:has(> :is(p, ol, ul, div, table, blockquote)))
+):last-child:not(:empty)::after {
+  content: ""; position: absolute; pointer-events: none;
+  height: 1em; margin-block-start: calc((1lh - 1em) / 2); margin-inline-start: 2px;
+  border-inline-start: 2px solid currentColor;
+}
+.desktop-app [data-component="run-trace"]:is([data-progress], :not([open])) {
   margin-inline-start: calc(-1 * var(--ds-space-2));
 }
 .desktop-app [data-component="run-trace"][data-progress] > summary { padding-inline: var(--ds-space-2); }
+.desktop-app .run-trace[data-component="run-trace"] > summary:focus-visible { outline-offset: -2px; }
 .desktop-app [data-progress] > summary:hover { background: var(--ds-sunken); }
-.desktop-app .run-trace__phase {
-  min-width: 0; overflow-wrap: anywhere;
-  color: var(--ds-ink-2); font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
-}
 .desktop-app [data-progress]:not([open]) .run-trace__label,
 .desktop-app [data-progress][open] .run-trace__phase { display: none; }
 .desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body {
   border: 0; padding: 0;
 }
-.desktop-app .run-trace__label {
+.desktop-app .run-trace__label, .desktop-app .run-trace__phase {
   min-width: 0; overflow-wrap: anywhere; color: var(--ds-ink-2); font-variant-numeric: tabular-nums;
   font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
 }
@@ -489,53 +500,26 @@
 .desktop-app .run-trace__tools[data-tone="danger"],
 .desktop-app .run-trace__step[data-phase="error"] { color: var(--ds-danger); }
 .desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) .run-trace__chevron { visibility: hidden; }
-.desktop-app .run-trace__chevron { color: var(--ds-ink-3); }
-.desktop-app .run-trace__indicator { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ds-ink-3); }
-.desktop-app [data-tone="success"] > summary .run-trace__indicator { background: var(--ds-success); }
-.desktop-app [data-tone="danger"] > summary .run-trace__indicator { background: var(--ds-danger); }
-.desktop-app [data-state="stopped"] > summary .run-trace__indicator { border-radius: 1px; }
-.desktop-app [data-live="true"] .run-trace__indicator {
-  width: var(--ds-icon-sm); height: var(--ds-icon-sm);
-  border: 2px solid var(--ds-hairline-strong); border-top-color: var(--ds-ink-1); background: none;
+.desktop-app :is(.run-trace__indicator, .tool-details__icon) {
+  width: var(--ds-icon-md); height: var(--ds-icon-md); color: var(--ds-ink-2);
 }
+.desktop-app [data-tone="success"] > summary .run-trace__indicator { color: var(--ds-success); }
+.desktop-app [data-tone="danger"] > summary .run-trace__indicator { color: var(--ds-danger); }
 .desktop-app .run-trace__body { padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); border-top: 1px solid var(--ds-hairline); }
-.desktop-app .run-trace__steps { margin: 0; padding: 0; list-style: none; }
+.desktop-app .run-trace__steps { margin: 0; padding-inline-start: var(--ds-space-6); list-style: decimal; }
 .desktop-app .run-trace__step {
-  position: relative; padding-left: calc(var(--ds-icon-sm) + var(--ds-space-2)); color: var(--ds-ink-2);
+  color: var(--ds-ink-2);
   font-size: var(--ds-text-ui); line-height: var(--ds-space-6); overflow-wrap: anywhere;
 }
-.desktop-app .run-trace__step::before {
-  content: ""; position: absolute; left: 4px; top: 9px; width: 6px; height: 6px;
-  border-radius: 50%; background: var(--ds-ink-3);
-}
-.desktop-app .run-trace__step:not(:last-child)::after {
-  position: absolute; top: 19px; left: 7px; width: 1px; height: calc(100% - 14px);
-  background: var(--ds-hairline-strong); content: "";
-}
-.desktop-app .run-trace__step[data-phase="success"]::before {
-  width: 5px; height: 9px; top: 6px; left: 5px; border: solid var(--ds-success);
-  border-width: 0 1.5px 1.5px 0; border-radius: 0; background: none; transform: rotate(45deg);
-}
-.desktop-app .run-trace__step[data-phase="stopped"]::before { border-radius: 1px; }
-.desktop-app .run-trace__step[data-phase="error"]::before { background: var(--ds-danger); }
+.desktop-app .run-trace__step::marker { color: var(--ds-ink-3); font-variant-numeric: tabular-nums; }
 .desktop-app .run-trace__step[data-phase="running"] { color: var(--ds-ink-1); font-weight: var(--ds-weight-medium); }
-.desktop-app .run-trace__step[data-phase="running"]::before { background: currentColor; }
 .desktop-app .run-trace__source {
-  margin: var(--ds-space-1) 0 0; padding-left: calc(var(--ds-icon-sm) + var(--ds-space-2));
+  margin: var(--ds-space-1) 0 0; padding-inline-start: var(--ds-space-6);
   color: var(--ds-ink-3); font-size: var(--ds-text-caption); line-height: 1.55; overflow-wrap: anywhere;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .desktop-app[data-motion="system"] .run-trace__chevron { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
-  .desktop-app[data-motion="system"] [data-live="true"]:not([data-progress]) .run-trace__indicator { animation: ds-live-turn 1s linear infinite; }
-}
-.desktop-app [data-progress="tool"] .run-trace__indicator { color: var(--ds-ink-2); border: none; border-radius: 0; }
-@media (forced-colors: none) {
-  .desktop-app [data-progress] span.run-trace__indicator {
-    border: none; background: repeating-conic-gradient(var(--ds-ink-2) 0deg 18deg, transparent 18deg 36deg);
-    mask-image: radial-gradient(circle, transparent 22%, black 28%);
-  }
-}
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .desktop-app[data-motion="system"] :is(.run-trace__chevron, .tool-details__chevron) { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
+  .desktop-app[data-motion="system"] [data-live="true"] .run-trace__indicator { animation: ds-live-turn .9s linear infinite; }
   /* Like assistant-ui's tw-shimmer, move the band, not the text background.
      A single label remains legible without a mask. Let new prose take over on first ink. */
   @supports (-webkit-mask-clip: text) {
@@ -549,14 +533,10 @@
       transform: translateX(-100%); animation: ds-agent-sweep 1.6s ease-in-out;
     }
   }
-  .desktop-app[data-motion="system"] [data-progress="writing"] .run-trace__indicator { animation: ds-reply-pulse 1.6s ease-in-out; }
   .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-arriving) { color: var(--ds-ink-3); }
   .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-settling) { color: var(--ds-ink-2); }
 }
 @keyframes ds-agent-sweep { to { transform: translateX(100%); } }
-@keyframes ds-reply-pulse {
-  50% { transform: scale(.84) rotate(36deg); opacity: .72; }
-}
 @keyframes ds-live-turn { to { transform: rotate(1turn); } }
 /* Upstream animates grid-template-rows 0fr→1fr; native <details> uses ::details-content. */
 @supports selector(::details-content) {
@@ -573,6 +553,8 @@
   border: 1px solid transparent; border-radius: var(--ds-radius-md); background: transparent;
   transition: border-color var(--ds-dur-state) var(--ds-ease-standard);
 }
+.desktop-app .tool-details[data-component^="project-tool-"] { margin-inline-start: calc(-1 * var(--ds-space-2)); }
+.desktop-app .tool-details + .msg__text { margin-top: var(--ds-space-3); }
 .desktop-app .tool-details[data-tool-phase] > summary { min-height: var(--ds-control-md); padding: var(--ds-space-1) var(--ds-space-2); border-radius: var(--ds-radius-md); }
 .desktop-app .tool-details[data-tool-phase] > summary:hover { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase] > summary:focus-visible { outline-offset: -3px; }
@@ -627,7 +609,6 @@
   padding: 1px var(--ds-space-2); border-radius: var(--ds-radius-pill);
   font-size: var(--ds-text-caption); font-weight: var(--ds-weight-medium);
 }
-.desktop-app .tool-details__pulse { width: 8px; height: 8px; flex: none; margin: 0 5px; border-radius: 50%; background: var(--ds-accent); }
 .desktop-app .tool-details[data-tool-phase="running"] > summary { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase="running"] > summary :is(.tool-details__title, .component-status) {
   animation: none; background-image: none; -webkit-text-fill-color: currentColor;
@@ -651,9 +632,4 @@ body.desktop-app[data-motion="reduce"] [data-component="run-trace"]::details-con
 @media (forced-colors: active) {
   .desktop-app [data-scroll-fade] { -webkit-mask-image: none; mask-image: none; }
   .desktop-app :is([data-component="run-trace"], .tool-details[data-tool-phase]) { border-color: CanvasText; box-shadow: none; }
-  .desktop-app [data-live="false"] > summary .run-trace__indicator,
-  .desktop-app .run-trace__step:not([data-phase="success"])::before,
-  .desktop-app .tool-details__pulse { forced-color-adjust: none; background: CanvasText; }
-  .desktop-app .run-trace__step[data-phase="success"]::before { border-color: CanvasText; }
-  .desktop-app [data-live="true"] .run-trace__indicator { forced-color-adjust: none; border-color: GrayText; border-top-color: Highlight; }
 }
