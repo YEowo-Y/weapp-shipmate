@@ -51,12 +51,16 @@ function applyToolPhase(card, state) {
   card.dataset.toolPhase = phase;
   card.dataset.settle = settle;
 }
-// The run owns the only spinner. A pending tool is waiting for a result.
+// Only an outstanding request spins. Incoming text is its own progress signal.
 const statusIcons = {
   idle: 'clock', working: 'loader-circle', streaming: 'loader-circle', running: 'clock',
-  complete: 'check', success: 'check', error: 'circle-alert', fail: 'circle-alert',
+  writing: 'pencil', complete: 'check', success: 'check', error: 'circle-alert', fail: 'circle-alert',
   stopped: 'square', canceled: 'square',
 };
+/** @param {Document} doc @param {RunTrace['state'] | 'writing'} state */
+export function createRunIndicator(doc, state) {
+  return createIcon(doc, statusIcons[state], 'run-trace__indicator');
+}
 /** @param {Document} doc @param {{ label: string; tone: string }} presentation */
 function badge(doc, presentation) {
   const node = element(doc, 'span', 'component-status', presentation.label);
@@ -430,7 +434,7 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   if (current) card.dataset.progress = current.reply ?? 'tool';
   card.open = running && !current;
   const summary = element(doc, 'summary');
-  const indicator = createIcon(doc, statusIcons[trace.state], 'run-trace__indicator');
+  const indicator = createRunIndicator(doc, card.dataset.progress === 'writing' ? 'writing' : trace.state);
   const label = element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model'));
   summary.append(indicator);
   if (current) summary.append(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
