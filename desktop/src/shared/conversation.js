@@ -1,7 +1,7 @@
 // @ts-check
 /* global navigator, window */
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
-import { createMessage, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
+import { createMessage, createRunIndicator, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
 import { renderMessageText } from './components/message-markdown.js';
 import { createStreamReveal } from './components/stream-reveal.js';
 import { getReviewPresentation, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
@@ -625,6 +625,7 @@ export function mountConversation(options) {
         const phase = trace?.querySelector('.run-trace__phase');
         if (trace && phase) {
           trace.setAttribute('data-progress', 'writing');
+          trace.querySelector('.run-trace__indicator')?.replaceWith(createRunIndicator(documentRef, 'writing'));
           phase.textContent = reply.textContent;
         }
       }
@@ -829,7 +830,7 @@ export function mountConversation(options) {
       const value = event.toolEvent;
       let part = current.parts.find(part => part.type === 'tool' && part.tool.toolCallId === value.toolCallId);
       if (!part && ['tool-input-start', 'tool-input-available', 'tool-input-error'].includes(value.type)) {
-        part = { type: 'tool', tool: { name: AGENT_TOOL_NAME, kind: 'project', toolCallId: value.toolCallId, state: 'running', label: '正在准备项目只读工具' } };
+        part = { type: 'tool', tool: { name: AGENT_TOOL_NAME, kind: 'project', toolCallId: value.toolCallId, state: 'running', label: '项目只读工具' } };
         current.parts.push(part);
       }
       if (part?.type !== 'tool') return;
