@@ -7,7 +7,7 @@
  * @param {{
  *   store: { save: (snapshot: Snapshot, revision: number, options?: { ifChanged: boolean }) => Promise<{ revision: number }> };
  *   revision?: number;
- *   getSnapshot: () => Snapshot;
+ *   getSnapshot: (kind: 'save' | 'frame') => Snapshot;
  *   onStatus?: (state: SaveStatus) => void;
  * }} options
  */
@@ -46,7 +46,9 @@ export function createSessionPersistence({ store, revision = 0, getSnapshot, onS
       const ifChanged = lastRequiredWrite <= committed;
       let phase = 'snapshot-failed';
       try {
-        const snapshot = getSnapshot();
+        // A queued paint can pick up an ordinary edit while the previous write
+        // is pending. Choose at capture time, after checking superseded frames.
+        const snapshot = getSnapshot(requiredThrough > committed ? 'save' : 'frame');
         phase = 'save-failed';
         const result = await store.save(snapshot, revision, { ifChanged });
         revision = result.revision;
