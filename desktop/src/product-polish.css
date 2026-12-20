@@ -519,7 +519,7 @@
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .desktop-app[data-motion="system"] :is(.run-trace__chevron, .tool-details__chevron) { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
-  .desktop-app[data-motion="system"] [data-live="true"] .run-trace__indicator { animation: ds-live-turn .9s linear infinite; }
+  .desktop-app[data-motion="system"] [data-live="true"]:not([data-progress="writing"]) .run-trace__indicator { animation: ds-live-turn .9s linear infinite; }
   /* Like assistant-ui's tw-shimmer, move the band, not the text background.
      A single label remains legible without a mask. Let new prose take over on first ink. */
   @supports (-webkit-mask-clip: text) {
