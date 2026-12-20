@@ -224,6 +224,27 @@ async function streamingWorkspace() {
   return { app, workspace, hook, message, timers, advance, chunk, paint, saved };
 }
 
+test('paint-only saves reuse the streamed tail while an explicit flush captures the full conversation', async () => {
+  const { app, workspace, paint, saved, advance, chunk, message } = await streamingWorkspace();
+  let reads = 0;
+  // The controller owns its own copy independently of the workspace tail.
+  workspace.conversation.getMessages = () => { reads++; return [{ ...message }]; };
+  await paint('第一帧', 15);
+  await advance(10);
+  await paint('接续', 34);
+  await advance(90);
+  assert.deepEqual(saved(), ['第一帧', '接续']);
+  assert.equal(reads, 0);
+  assert.equal(app.writes.at(-1).sessions[0].viewState.scrollTop, 34);
+  chunk('末段');
+  message.status = 'stopped';
+  await workspace.flush();
+  assert.equal(reads, 1);
+  assert.equal(app.writes.at(-1).sessions[0].messages[0].status, 'stopped');
+  assert.deepEqual(saved(), ['第一帧', '接续', '末段']);
+  workspace.destroy();
+});
+
 test('dense visible frames save the first reply immediately, then the latest text and viewport on a fixed deadline', async () => {
   const { app, workspace, paint, saved, timers, advance } = await streamingWorkspace();
   await paint('一', 10);
