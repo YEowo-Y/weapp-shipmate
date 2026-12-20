@@ -446,11 +446,10 @@
 .desktop-app [data-component="run-trace"]:not([open]) {
   min-width: 0; background: transparent; border-color: transparent;
 }
-.desktop-app [data-component="run-trace"]:not([open]) > summary { padding-inline: var(--ds-space-2); }
 .desktop-app [data-component="run-trace"]:hover { border-color: var(--ds-hairline-strong); }
 .desktop-app [data-component="run-trace"] > summary {
   display: flex; align-items: center; gap: var(--ds-space-2); width: 100%;
-  min-height: var(--ds-control-sm); padding: 5px var(--ds-space-3); border-radius: inherit;
+  min-height: var(--ds-control-sm); padding: var(--ds-space-1) var(--ds-space-2); border-radius: inherit;
 }
 .desktop-app [data-component="run-trace"][data-live="true"] {
   background: transparent; border-color: transparent; margin-top: var(--ds-space-1);
@@ -471,17 +470,12 @@
   height: 1em; margin-block-start: calc((1lh - 1em) / 2); margin-inline-start: 2px;
   border-inline-start: 2px solid currentColor;
 }
-.desktop-app [data-component="run-trace"]:is([data-progress], :not([open])) {
-  margin-inline-start: calc(-1 * var(--ds-space-2));
-}
-.desktop-app [data-component="run-trace"][data-progress] > summary { padding-inline: var(--ds-space-2); }
+.desktop-app [data-component="run-trace"] { margin-inline-start: calc(-1 * var(--ds-space-2)); }
 .desktop-app .run-trace[data-component="run-trace"] > summary:focus-visible { outline-offset: -2px; }
 .desktop-app [data-progress] > summary:hover { background: var(--ds-sunken); }
 .desktop-app [data-progress]:not([open]) .run-trace__label,
 .desktop-app [data-progress][open] .run-trace__phase { display: none; }
-.desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body {
-  border: 0; padding: 0;
-}
+.desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body { border: 0; padding-block: 0; }
 .desktop-app .run-trace__label, .desktop-app .run-trace__phase {
   min-width: 0; overflow-wrap: anywhere; color: var(--ds-ink-2); font-variant-numeric: tabular-nums;
   font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
@@ -505,13 +499,25 @@
 }
 .desktop-app [data-tone="success"] > summary .run-trace__indicator { color: var(--ds-success); }
 .desktop-app [data-tone="danger"] > summary .run-trace__indicator { color: var(--ds-danger); }
-.desktop-app .run-trace__body { padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); border-top: 1px solid var(--ds-hairline); }
-.desktop-app .run-trace__steps { margin: 0; padding-inline-start: var(--ds-space-6); list-style: decimal; }
+.desktop-app .run-trace__body { padding: var(--ds-space-2) var(--ds-space-2) var(--ds-space-3); border-top: 1px solid var(--ds-hairline); }
+.desktop-app .run-trace__steps { margin: 0; padding-inline-start: var(--ds-space-6); list-style: none; }
 .desktop-app .run-trace__step {
-  color: var(--ds-ink-2);
+  position: relative; color: var(--ds-ink-2);
   font-size: var(--ds-text-ui); line-height: var(--ds-space-6); overflow-wrap: anywhere;
 }
-.desktop-app .run-trace__step::marker { color: var(--ds-ink-3); font-variant-numeric: tabular-nums; }
+/* Keep the timeline on the same axis as both summary icons, including wrapped steps. */
+.desktop-app .run-trace__step::before {
+  content: ""; position: absolute; inset-inline-start: calc(-1 * var(--ds-space-5)); top: var(--ds-space-2);
+  box-sizing: border-box; width: var(--ds-space-2); height: var(--ds-space-2);
+  border: 1px solid var(--ds-ink-3); border-radius: var(--ds-radius-pill);
+}
+.desktop-app .run-trace__step:not(:last-child)::after {
+  content: ""; position: absolute; inset-inline-start: calc(-1 * var(--ds-space-4));
+  inset-block: var(--ds-space-5) calc(-1 * var(--ds-space-1)); border-inline-start: 1px solid var(--ds-hairline-strong);
+}
+.desktop-app .run-trace__step[data-phase="success"]::before { background: var(--ds-ink-3); transform: scale(.75); }
+.desktop-app .run-trace__step[aria-current="step"]::before { border: 2px solid currentColor; }
+.desktop-app .run-trace__step[data-phase="error"]::before { background: currentColor; border-color: currentColor; }
 .desktop-app .run-trace__step[data-phase="running"] { color: var(--ds-ink-1); font-weight: var(--ds-weight-medium); }
 .desktop-app .run-trace__source {
   margin: var(--ds-space-1) 0 0; padding-inline-start: var(--ds-space-6);
@@ -563,6 +569,7 @@
   flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--ds-space-2);
   color: var(--ds-ink-1); font-size: var(--ds-text-ui-strong); font-weight: var(--ds-weight-medium);
 }
+.desktop-app .tool-details[data-component^="project-tool-"] .tool-details__title { flex: 0 1 auto; }
 .desktop-app .tool-details__title > span {
   max-width: 100%;
   font-size: var(--ds-text-caption); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums;
@@ -617,6 +624,7 @@
 /* success */
 .desktop-app .tool-details[data-tool-phase="success"] .tool-details__icon { color: var(--ds-success); }
 .desktop-app .tool-details[data-tool-phase="success"] .component-status[data-tone="success"] { background: transparent; color: var(--ds-ink-3); }
+.desktop-app .tool-details[data-component^="project-tool-"][data-tool-phase="success"] .component-status { padding-inline: 0; font-weight: var(--ds-weight-regular); }
 /* error: failed is loud, a user stop is quiet */
 .desktop-app .tool-details[data-settle="failed"] { border-color: color-mix(in srgb, var(--ds-danger) 40%, var(--ds-hairline)); }
 .desktop-app .tool-details[data-settle="failed"] .tool-details__icon { color: var(--ds-danger); }
