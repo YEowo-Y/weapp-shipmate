@@ -1,10 +1,10 @@
 // @ts-check
 /* global navigator, window */
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
-import { createMessage, createRunIndicator, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
+import { createMessage, showWriting, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
 import { renderMessageText } from './components/message-markdown.js';
 import { createStreamReveal } from './components/stream-reveal.js';
-import { getReviewPresentation, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
+import { getReviewPresentation, getProjectToolPresentation, replyPhase, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
 import { createIcon } from './components/icons.js';
 import { GUIDE_SUBJECTS, validateGuideInput, validateGuideResult } from './guide-contract.js';
 import { createGuideArtifact } from './guide-artifact.js';
@@ -87,12 +87,52 @@ const isGuideInput = value => validateGuideInput(value).ok;
 /** @param {unknown} value @returns {value is AgentResult} */
 const isAgentResult = value => validateAgentResult(value).ok;
 
+// User Timing is opt-in for this document. Retain one numeric summary, never a message or run ID.
+/** @param {Performance | undefined} clock @param {(() => number | undefined) | undefined} revision */
+function measureRender(clock, revision) {
+  if (!clock?.getEntriesByName?.('weapp-shipmate.agent.observe', 'mark').length) return;
+  const start = clock.now(), initial = revision?.();
+  let chunks = 0, batches = 0, queued = 0, maxQueueMs = 0, renderMs = 0, maxRenderMs = 0;
+  let hasText = false;
+  /** @type {number | null} */
+  let firstTextMs = null;
+  return {
+    /** @param {boolean} first @param {boolean} writing */
+    chunk(first, writing) {
+      chunks++;
+      if (first) queued = clock.now();
+      hasText ||= writing;
+    },
+    begin: () => clock.now(),
+    remounted() {
+      if (hasText) firstTextMs ??= clock.now() - start;
+    },
+    /** @param {number} at */
+    rendered(at) {
+      const end = clock.now();
+      batches++;
+      if (hasText) firstTextMs ??= end - start;
+      maxQueueMs = Math.max(maxQueueMs, at - queued);
+      renderMs += end - at;
+      maxRenderMs = Math.max(maxRenderMs, end - at);
+    },
+    /** @param {'complete' | 'stopped' | 'error'} state */
+    finish(state) {
+      const name = 'weapp-shipmate.agent.render', last = revision?.();
+      const workspaceWrites = initial == null || last == null ? null : last - initial;
+      clock.clearMeasures(name);
+      clock.measure(name, { start, detail: { state, chunks, batches, firstTextMs, maxQueueMs, renderMs, maxRenderMs, workspaceWrites } });
+    },
+  };
+}
+
 /**
  * @param {ConversationOptions & {
  *   input: HTMLTextAreaElement; sendButton: HTMLButtonElement; scroll: HTMLElement;
  *   list: HTMLElement; status: HTMLElement; jumpButton: HTMLElement;
  *   deferInitialRender?: boolean; onStreamMessage?: (message: ConversationMessage, pendingFrame: boolean) => void;
  *   onStreamFrame?: () => void;
+ *   getSaveRevision?: () => number | undefined;
  * }} options
  */
 export function mountConversation(options) {
@@ -125,6 +165,8 @@ export function mountConversation(options) {
   /** @type {string | null} */
   let activeAssistantId = null;
   let writing = false;
+  /** @type {ReturnType<typeof measureRender>} */
+  let measurement;
   /** @type {Set<number>} */
   const dirtyTextParts = new Set();
   /** @type {import('./components/message-markdown.js').InlineCache | undefined} */
@@ -537,6 +579,7 @@ export function mountConversation(options) {
     clearCopyFeedback();
     messageWindow = range;
     render();
+    if (measurement && range.end === messages.length) measurement.remounted();
     restoreMessageViewState(saved);
   }
 
@@ -590,6 +633,7 @@ export function mountConversation(options) {
   /** @param {ConversationMessage} message */
   function drawStreamText(message) {
     if (!dirtyTextParts.size) return;
+    const started = measurement?.begin();
     const anchor = captureReadingAnchor();
     const article = findArticle(message.id);
     const parts = article?.querySelector('.msg__parts');
@@ -615,26 +659,18 @@ export function mountConversation(options) {
     }
     dirtyTextParts.clear();
     if (article && message.trace) {
-      const label = article.querySelector('.run-trace__label');
+      const trace = /** @type {HTMLElement | null} */ (article.querySelector('.run-trace'));
+      const label = trace?.querySelector('.run-trace__label');
       const value = formatTraceLabel(message.trace, Boolean(message.live));
       if (label && label.textContent !== value) label.textContent = value;
-      const reply = article.querySelector('[data-reply]');
-      if (writing && reply && reply.textContent !== '正在撰写回答') {
-        reply.textContent = '正在撰写回答';
-        const trace = article.querySelector('.run-trace');
-        const phase = trace?.querySelector('.run-trace__phase');
-        if (trace && phase) {
-          trace.setAttribute('data-progress', 'writing');
-          trace.querySelector('.run-trace__indicator')?.replaceWith(createRunIndicator(documentRef, 'writing'));
-          phase.textContent = reply.textContent;
-        }
-      }
+      if (writing && trace) showWriting(trace);
     }
     const copy = /** @type {HTMLButtonElement | null | undefined} */ (article?.querySelector('[data-action="copy"]'));
     if (copy) copy.disabled = !message.text;
     invalidateChangedCopies();
     restoreReadingAnchor(anchor);
     settleScroll();
+    if (parts && started !== undefined) measurement?.rendered(started);
   }
 
   /** @param {ConversationMessage} message @param {string} [changedToolId] */
@@ -642,6 +678,7 @@ export function mountConversation(options) {
     if (message.id === activeAssistantId && !isConversationActive(message.status ?? CONVERSATION_STATES.IDLE)) streamInlines = undefined;
     const pending = message.id === activeAssistantId && streamFrame !== null ? new Set(dirtyTextParts) : null;
     if (!pending && message.id === activeAssistantId) reveal?.clear();
+    const started = pending?.size ? measurement?.begin() : undefined;
     if (pending) {
       // Settle any reflow while the article can still anchor the viewport.
       settleViewportResize();
@@ -743,6 +780,7 @@ export function mountConversation(options) {
     invalidateChangedCopies();
     restoreReadingAnchor(anchor);
     settleScroll();
+    if (started !== undefined) measurement?.rendered(started);
   }
 
   /** @param {ConversationState} state */
@@ -798,6 +836,7 @@ export function mountConversation(options) {
     options.onEvent?.(event);
     if (destroyed) return;
     if (event.type === 'run-start') {
+      measurement = event.live ? measureRender(view?.performance, options.getSaveRevision) : undefined;
       writing = false;
       lastPlan = event.result;
       activeAssistantId = nextMessageId('assistant');
@@ -828,6 +867,8 @@ export function mountConversation(options) {
     }
     if (current?.parts && event.type === 'agent-tool') {
       const value = event.toolEvent;
+      // Argument fragments are private and cannot change a visible step.
+      if (value.type === 'tool-input-delta') return;
       let part = current.parts.find(part => part.type === 'tool' && part.tool.toolCallId === value.toolCallId);
       if (!part && ['tool-input-start', 'tool-input-available', 'tool-input-error'].includes(value.type)) {
         part = { type: 'tool', tool: { name: AGENT_TOOL_NAME, kind: 'project', toolCallId: value.toolCallId, state: 'running', label: '项目只读工具' } };
@@ -844,16 +885,10 @@ export function mountConversation(options) {
       if (value.type === 'tool-input-error' || value.type === 'tool-output-error') {
         part.tool.state = 'fail'; part.error = { code: 'project_tool_error', message: value.errorText, retryable: false };
       }
-      if (value.type !== 'tool-input-delta') {
-        writing = false;
-        emitMessages();
-        patchMessage(current, value.toolCallId);
-        const running = current.parts.some(item => item.type === 'tool' && item.tool.state === 'running');
-        const label = value.type === 'tool-input-start' ? '正在准备项目工具…'
-          : running ? '正在运行项目工具…'
-            : part.tool.state === 'success' ? '项目工具已返回，等待模型继续回复。' : '项目工具未完成，等待模型继续回复。';
-        if (status.textContent !== label) announce(label, 'tool');
-      }
+      writing = false;
+      emitMessages();
+      patchMessage(current, value.toolCallId);
+      announce(getProjectToolPresentation(part.tool).announcement, 'tool');
     }
     if (current?.parts && event.type === 'tool-start') {
       current.tool = { ...event.tool, state: event.toolState };
@@ -877,7 +912,7 @@ export function mountConversation(options) {
           writing = true;
           // The reader can be on another page, with no mounted trace to update.
           if (message.live && !message.parts.some(item => item.type === 'tool' && item.tool.state === 'running')) {
-            announce('正在撰写回答。', 'run');
+            announce(`${replyPhase.writing}。`, 'run');
           }
         }
         message.text += event.chunk;
@@ -888,6 +923,7 @@ export function mountConversation(options) {
         }
         part.text += event.chunk;
         // Keep the message current for persistence, and paint each dirty part once per frame.
+        measurement?.chunk(!dirtyTextParts.size, writing);
         dirtyTextParts.add(message.parts.indexOf(part));
         if (!view?.requestAnimationFrame || !isConversationActive(message.status ?? CONVERSATION_STATES.IDLE)) {
           drawStreamText(message);
@@ -935,12 +971,17 @@ export function mountConversation(options) {
       if (message) {
         message.status = 'error';
         message.error = event.error;
-        for (const item of message.parts || []) if (item.type === 'tool' && item.tool.kind === 'project' && item.tool.state === 'running') { item.tool.state = 'fail'; item.error = event.error; }
+        // A transport error says nothing about the outcome of an outstanding local call.
+        for (const item of message.parts || []) if (item.type === 'tool' && item.tool.kind === 'project' && item.tool.state === 'running') item.tool.state = 'canceled';
         const part = message.parts?.find(part => part.type === 'tool');
         if (part && message.tool?.state === 'fail') part.error = event.error;
       }
       emitMessages();
       if (message) patchMessage(message);
+    }
+    if (measurement && (event.type === 'complete' || event.type === 'stopped' || event.type === 'error')) {
+      measurement.finish(event.type);
+      measurement = undefined;
     }
     if (event.type === 'state') {
       if (current) {
