@@ -200,7 +200,9 @@ test("configuration lookup cannot hide a top-level permission failure", async t 
     const original = fs[name];
     return t.mock.method(fs, name, (path, ...args) => {
       if (path === blocked || (name !== "lstatSync" && path === dir))
-        throw Object.assign(new Error("Fixture directory is unreadable"), { code: "EACCES" });
+        throw Object.assign(new Error("Fixture directory is unreadable"), {
+          code: "EACCES", syscall: name === "opendirSync" ? "opendir" : name === "readdirSync" ? "scandir" : "lstat",
+        });
       return original(path, ...args);
     });
   });
@@ -211,7 +213,9 @@ test("configuration lookup cannot hide a top-level permission failure", async t 
       { write(text) { output += text; } }, { write(text) { error += text; } });
     assert.equal(status, 1);
     assert.equal(output, "");
-    assert.ok(error);
+    assert.match(error, /没有权限读取目录/);
+    assert.ok(error.includes(dir));
+    assert.doesNotMatch(error, /EACCES|Fixture directory/);
     for (const mock of mocks.slice(1)) mock.mock.restore();
     syncBuiltinESMExports();
     const scan = scanProject(dir);
