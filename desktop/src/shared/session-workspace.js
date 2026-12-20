@@ -204,17 +204,24 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   const notifySession = () => onSessionChange?.(current());
   let initialScrollPending = false;
   let initialSelectionPending = false;
-  function capture(forSave = false) {
+  /** @param {'read' | 'save' | 'frame'} [kind] */
+  function capture(kind = 'read') {
     // Search, history and export refresh current() without saving. It can no
     // longer serve as the stored value for a delayed restore event.
-    if (!forSave) {
+    if (kind === 'read') {
       initialScrollPending = false;
       initialSelectionPending = false;
     }
-    if (conversation) Object.assign(current(), /** @satisfies {Pick<Session, 'draft' | 'draftView' | 'edit' | 'messages' | 'modelSelection' | 'viewState'>} */ ({
-      ...conversation.getDraftState(),
-      messages: conversation.getMessages(), modelSelection: conversation.getModelSelection(), viewState: conversation.getViewState(),
-    }));
+    if (conversation) {
+      const session = current();
+      // onStreamMessage has already replaced just the last message. The store
+      // synchronously validates and copies the whole snapshot before its first await.
+      Object.assign(session, /** @satisfies {Pick<Session, 'draft' | 'draftView' | 'edit' | 'messages' | 'modelSelection' | 'viewState'>} */ ({
+        ...conversation.getDraftState(),
+        messages: kind === 'frame' ? session.messages : conversation.getMessages(),
+        modelSelection: conversation.getModelSelection(), viewState: conversation.getViewState(),
+      }));
+    }
     const snapshot = { version: /** @type {const} */ (1), currentSessionId, sessionSequence, sessions, ...(projectCurrentSessions.length ? { projectCurrentSessions } : {}) };
     remember(snapshot); projectCurrentSessions = snapshot.projectCurrentSessions || [];
     return snapshot;
@@ -391,7 +398,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   });
   restore(projectScoped);
   create.disabled = rename.disabled = title.disabled = false;
-  if (!temporaryMode) persistence = createSessionPersistence({ store, revision: loaded.revision, getSnapshot: () => capture(true), onStatus: saveStatus });
+  if (!temporaryMode) persistence = createSessionPersistence({ store, revision: loaded.revision, getSnapshot: capture, onStatus: saveStatus });
   saveStatus({ state: temporaryMode ? 'error' : 'saved' });
   if (!loaded.snapshot) schedule();
   if (restoreInputFocus) input.focus({ preventScroll: true });

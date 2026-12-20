@@ -3,6 +3,7 @@
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
 import { createMessage, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
 import { renderMessageText } from './components/message-markdown.js';
+import { createStreamReveal } from './components/stream-reveal.js';
 import { getReviewPresentation, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
 import { createIcon } from './components/icons.js';
 import { GUIDE_SUBJECTS, validateGuideInput, validateGuideResult } from './guide-contract.js';
@@ -101,6 +102,7 @@ export function mountConversation(options) {
   }
   const documentRef = list.ownerDocument;
   const view = documentRef.defaultView;
+  const reveal = createStreamReveal(documentRef);
   const jumpLabel = documentRef.createElement('span');
   jumpLabel.textContent = '回到最新';
   jumpButton.replaceChildren(jumpLabel, createIcon(documentRef, 'arrow-down'));
@@ -151,6 +153,8 @@ export function mountConversation(options) {
   /** @type {WeakMap<HTMLButtonElement, CopyDefaults>} */
   const copyDefaults = new WeakMap();
   const feedbackClock = documentRef.defaultView || globalThis;
+  /** @param {HTMLElement} detail */
+  const autoOpened = detail => detail.dataset.live === 'true' && !detail.dataset.progress;
 
   // The list contains mounted articles and the available paging controls.
   const messageArticles = () => [.../** @type {HTMLCollectionOf<HTMLElement>} */ (list.children)]
@@ -286,8 +290,8 @@ export function mountConversation(options) {
     return savedMessageWindow(saved) ?? { start: 0, end: Math.min(messages.length, MESSAGES_PER_PAGE) };
   }
 
-  function isNearBottom() {
-    return messageWindow.end === messages.length && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 88;
+  function isNearBottom(collapsingHeight = 0) {
+    return messageWindow.end === messages.length && scroll.scrollHeight - collapsingHeight - scroll.scrollTop - scroll.clientHeight < 88;
   }
 
   /** @param {boolean} hidden */
@@ -572,6 +576,7 @@ export function mountConversation(options) {
   }
 
   function cancelStreamFrame() {
+    reveal?.clear();
     const frame = streamFrame;
     streamFrame = null;
     dirtyTextParts.clear();
@@ -602,7 +607,10 @@ export function mountConversation(options) {
           parts.append(text);
         }
         streamInlines ??= { entries: [] };
+        const revealTail = message.live && followLatest && !readingDetails && part === message.parts?.at(-1)
+          ? reveal?.beforePaint(text) : undefined;
         renderMessageText(text, part.text, { stream: streamInlines });
+        revealTail?.();
       }
     }
     dirtyTextParts.clear();
@@ -611,7 +619,15 @@ export function mountConversation(options) {
       const value = formatTraceLabel(message.trace, Boolean(message.live));
       if (label && label.textContent !== value) label.textContent = value;
       const reply = article.querySelector('[data-reply]');
-      if (writing && reply && reply.textContent !== '正在撰写回答') reply.textContent = '正在撰写回答';
+      if (writing && reply && reply.textContent !== '正在撰写回答') {
+        reply.textContent = '正在撰写回答';
+        const trace = article.querySelector('.run-trace');
+        const phase = trace?.querySelector('.run-trace__phase');
+        if (trace && phase) {
+          trace.setAttribute('data-progress', 'writing');
+          phase.textContent = reply.textContent;
+        }
+      }
     }
     const copy = /** @type {HTMLButtonElement | null | undefined} */ (article?.querySelector('[data-action="copy"]'));
     if (copy) copy.disabled = !message.text;
@@ -624,6 +640,7 @@ export function mountConversation(options) {
   function patchMessage(message, changedToolId) {
     if (message.id === activeAssistantId && !isConversationActive(message.status ?? CONVERSATION_STATES.IDLE)) streamInlines = undefined;
     const pending = message.id === activeAssistantId && streamFrame !== null ? new Set(dirtyTextParts) : null;
+    if (!pending && message.id === activeAssistantId) reveal?.clear();
     if (pending) {
       // Settle any reflow while the article can still anchor the viewport.
       settleViewportResize();
@@ -650,11 +667,11 @@ export function mountConversation(options) {
     const selected = selection?.rangeCount === 1 && !selection.isCollapsed
       ? { anchor: selection.anchorNode, start: selection.anchorOffset, focus: selection.focusNode, end: selection.focusOffset }
       : null;
-    // Live process accordions are force-opened; never persist that as a reader choice.
+    // Keep explicit disclosure choices, excluding the auto-opened local timeline.
     const disclosures = new Map();
     const partNodes = new Map();
     for (const node of /** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'))) {
-      if (node.dataset.live === 'true') continue;
+      if (autoOpened(node)) continue;
       disclosures.set(node.dataset.component, node);
       // A later call cannot change a settled result. Keep its links, selection and validated rows.
       const index = Number(node.dataset.partIndex);
@@ -803,7 +820,7 @@ export function mountConversation(options) {
           trace.dataset.state = current.trace.state;
           trace.dataset.tone = getRunPresentation(current.trace.state).tone;
           const live = ['working', 'streaming'].includes(current.trace.state);
-          if (trace.dataset.live === 'true' && !live) trace.open = false;
+          if (!live && autoOpened(trace)) trace.open = false;
           trace.dataset.live = String(live);
         }
       }
@@ -1177,14 +1194,18 @@ export function mountConversation(options) {
     const detail = /** @type {HTMLDetailsElement | null | undefined} */ (summary?.parentElement);
     const messageId = (/** @type {HTMLElement | null | undefined} */ (summary?.closest('[data-message-id]')))?.dataset.messageId;
     if (!summary || !detail || !list.contains(summary) || messageId === undefined) return;
-    // While a run is live its process accordion stays open (no viewport jumps).
-    if (detail.dataset.live === 'true') { event.preventDefault?.(); return; }
+    // Local runs keep their automatically opened timeline.
+    if (autoOpened(detail)) { event.preventDefault?.(); return; }
     readingDetails = !detail.open;
     readingAnchor = readingDetails ? {
       messageId,
       component: detail.dataset.component,
     } : null;
-    followLatest = !readingDetails && isNearBottom();
+    // The click precedes native collapse. Keyboard toggles can remove a tall
+    // timeline without a scroll event to correct the old bottom gap.
+    const collapsingHeight = detail.open && detail.dataset.component === 'run-trace'
+      ? detail.clientHeight - summary.clientHeight : 0;
+    followLatest = !readingDetails && isNearBottom(collapsingHeight);
     setJumpHidden(followLatest);
     rememberViewport();
   }
@@ -1285,7 +1306,7 @@ export function mountConversation(options) {
         const { component } = node.dataset;
         // Closed is the running default. Saving it would suppress a first failure on another page.
         if (node.dataset.toolState === 'running' && !node.open) continue;
-        if (component !== undefined && node.dataset.live !== 'true') regions.disclosures.push({ messageId, component, open: Boolean(node.open) });
+        if (component !== undefined && !autoOpened(node)) regions.disclosures.push({ messageId, component, open: Boolean(node.open) });
       }
     }
     return regions;
@@ -1339,7 +1360,7 @@ export function mountConversation(options) {
     const findDetail = lookup('details[data-component]', node => node.dataset.component);
     for (const item of saved?.disclosures || []) {
       const detail = /** @type {HTMLDetailsElement | undefined} */ (findDetail(item.messageId, item.component));
-      if (detail && detail.dataset.live !== 'true') detail.open = item.open;
+      if (detail && !autoOpened(detail)) detail.open = item.open;
     }
     const findReader = lookup('.tool-result-json, [data-reading-key]', node => node.dataset.readingKey || 'tool-result-json');
     for (const item of saved?.readingPositions || []) {

@@ -2,9 +2,56 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessage, updateMessageText } from '../desktop/design-previews/components/message.js';
 import { createPreviewDocument } from './helpers/preview-dom.mjs';
+import { createStreamReveal } from '../desktop/src/shared/components/stream-reveal.js';
 import { iconMarkup } from '../desktop/design-previews/components/icons.js';
 
 function textHost() { return createPreviewDocument().createElement('div'); }
+
+test('live prose paints only appended ranges, shares a clock and leaves other highlights intact', () => {
+  const highlights = new Map([['search', new Set()]]);
+  const timers = new Map();
+  let next = 0;
+  const doc = {
+    visibilityState: 'visible', body: { dataset: { motion: 'system' } },
+    defaultView: {
+      CSS: { highlights }, Highlight: Set,
+      StaticRange: class { constructor(range) { Object.assign(this, range); } },
+      setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); },
+    },
+  };
+  const tick = () => {
+    assert.equal(timers.size, 1);
+    const [[id, fn]] = timers;
+    timers.delete(id); fn();
+  };
+  const reveal = createStreamReveal(doc);
+  const node = { nodeType: 3, length: 6 };
+  const host = { lastElementChild: { tagName: 'SPAN', firstChild: node, parentElement: { matches: () => true } } };
+  const append = chunk => {
+    const after = reveal.beforePaint(host);
+    node.length += chunk.length;
+    after?.();
+  };
+  append('中文'); append('🧭');
+  const arriving = highlights.get('shipmate-arriving');
+  assert.deepEqual([...arriving].map(r => [r.startOffset, r.endOffset]), [[6, 8], [8, 10]]);
+  tick();
+  assert.equal(highlights.get('shipmate-settling'), arriving);
+  append('继续');
+  assert.equal(highlights.size, 3);
+  tick(); tick();
+  assert.equal(timers.size, 0);
+  assert.deepEqual([...highlights.keys()], ['search']);
+  append('末段'); tick(); append('补充');
+  reveal.clear();
+  assert.equal(timers.size, 0);
+  assert.deepEqual([...highlights.keys()], ['search']);
+  host.lastElementChild.tagName = 'CODE'; append('code');
+  host.lastElementChild.tagName = 'SPAN'; doc.body.dataset.motion = 'reduce'; append('简化');
+  doc.body.dataset.motion = 'system'; doc.visibilityState = 'hidden'; append('后台');
+  assert.equal(timers.size, 0);
+  assert.equal(createStreamReveal({ defaultView: {} }), undefined);
+});
 
 test('streamed paragraphs keep their nodes and match a completed render across chunk boundaries', () => {
   const streamed = textHost();

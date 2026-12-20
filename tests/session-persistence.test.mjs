@@ -119,6 +119,22 @@ test('finishing an earlier transaction does not drain text still waiting for its
   assert.deepEqual(writes, [['started', 0], ['text and viewport', 1]]);
 });
 
+test('an ordinary edit behind a slow save requires a full snapshot even if a later paint flushes it', async () => {
+  const first = deferred(), captures = [];
+  const queue = createSessionPersistence({ getSnapshot: kind => { captures.push(kind); return {}; }, store: {
+    save(value, revision) { return revision === 0 ? first.promise : Promise.resolve({ revision: revision + 1 }); },
+  } });
+  queue.schedule({ defer: true });
+  const pending = queue.flush({ frame: true });
+  await tick();
+  queue.schedule();
+  queue.schedule({ defer: true });
+  void queue.flush({ frame: true });
+  first.resolve({ revision: 1 });
+  assert.deepEqual(await pending, { state: 'saved', revision: 2, dirty: false });
+  assert.deepEqual(captures, ['frame', 'save']);
+});
+
 for (const frame of [true, false]) {
   test(`a delayed ${frame ? 'paint' : 'explicit flush'} acknowledges only requested frames`, async () => {
     const first = deferred(), writes = [];

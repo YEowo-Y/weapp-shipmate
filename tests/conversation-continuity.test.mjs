@@ -2194,6 +2194,88 @@ test('stream source changes clear their own successful copy announcement immedia
   });
 });
 
+test('model progress starts on one line and keeps a reader-opened timeline through tool boundaries', async () => {
+  const clock = frameClock();
+  let active;
+  const app = harness([], { documentView: clock.documentView, requireModel: true,
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: '列出步骤' }); await flushLive();
+  const trace = () => app.list.querySelector('.run-trace');
+  const phase = () => trace().querySelector('.run-trace__phase')?.textContent;
+  assert.equal(trace().open, false);
+  assert.equal(trace().dataset.progress, 'waiting');
+  assert.equal(phase(), '等待模型回复');
+  active.onDelta('  '); clock.draw();
+  assert.equal(trace().dataset.progress, 'waiting');
+  assert.equal(phase(), '等待模型回复');
+  active.onDelta('开始检查'); clock.draw();
+  assert.equal(trace().dataset.progress, 'writing');
+  assert.equal(phase(), '正在撰写回答');
+  const header = trace().querySelector('.run-trace__phase');
+  active.onDelta('，请稍候。'); clock.draw();
+  assert.equal(trace().querySelector('.run-trace__phase'), header);
+  let prevented = false;
+  app.list.dispatch('click', { target: trace().querySelector('summary'), preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  trace().open = true;
+  assert.ok(app.view.getViewState().disclosures.some(item => item.component === 'run-trace' && item.open));
+  const tool = (type, extra = {}) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: 'a', ...extra });
+  tool('tool-input-start');
+  assert.equal(phase(), '等待模型提供参数');
+  tool('tool-input-available', { input: { kind: 'check', query: '' } });
+  assert.equal(trace().open, true);
+  assert.equal(trace().dataset.progress, 'tool');
+  assert.equal(phase(), '等待本机返回结果');
+  assert.match(trace().querySelector('.run-trace__steps').textContent, /检查当前项目/);
+  tool('tool-output-error', { errorText: '工具失败' });
+  assert.equal(trace().open, true);
+  assert.equal(trace().dataset.progress, 'waiting');
+  assert.equal(phase(), '等待模型继续回复');
+  active.onDelta('保留已有结果'); clock.draw();
+  assert.equal(trace().dataset.progress, 'writing');
+  assert.equal(phase(), '正在撰写回答');
+  app.view.stop();
+  assert.equal(trace().dataset.progress, undefined);
+  assert.equal(phase(), undefined);
+  assert.equal(trace().open, true);
+  assert.match(trace().textContent, /已收到部分回复/);
+  app.view.destroy();
+});
+
+test('closing a tall live timeline resumes following only when its collapsed end is near', async () => {
+  const clock = frameClock();
+  let active;
+  const app = harness([], { documentView: clock.documentView, requireModel: true,
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.scroll.scrollHeight = 2400;
+  clampReader(app.scroll);
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: '检查项目' }); await flushLive();
+  const detail = app.list.querySelector('.run-trace');
+  const summary = detail.querySelector('summary');
+  const toggle = () => {
+    app.list.dispatch('click', { target: summary });
+    detail.open = !detail.open;
+    app.scroll.scrollHeight += detail.open ? 118 : -118;
+    detail.clientHeight = detail.open ? 150 : 32;
+  };
+  summary.clientHeight = 32;
+  toggle(); toggle(); // Native collapse need not emit a scroll event.
+  assert.equal(app.jumpButton.hidden, true);
+  app.scroll.scrollHeight += 200;
+  active.onDelta('第一段'); clock.draw();
+  assert.equal(app.scroll.scrollTop, 2200);
+  toggle();
+  app.scroll.scrollTop -= 230;
+  app.scroll.dispatch('scroll');
+  toggle();
+  assert.equal(app.jumpButton.hidden, false);
+  active.onDelta('第二段'); clock.draw();
+  assert.equal(app.scroll.scrollTop, 1970);
+  app.view.destroy();
+});
+
 test('live trace follows visible text and tool events without rebuilding settled Markdown', async () => {
   const clock = frameClock();
   let active;
