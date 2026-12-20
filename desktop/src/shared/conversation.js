@@ -1,7 +1,7 @@
 // @ts-check
 /* global navigator, window */
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
-import { createMessage, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
+import { createMessage, createRunIndicator, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
 import { renderMessageText } from './components/message-markdown.js';
 import { createStreamReveal } from './components/stream-reveal.js';
 import { getReviewPresentation, getRunAnnouncement, getRunPresentation, formatTraceLabel } from './components/presentation.js';
@@ -625,6 +625,7 @@ export function mountConversation(options) {
         const phase = trace?.querySelector('.run-trace__phase');
         if (trace && phase) {
           trace.setAttribute('data-progress', 'writing');
+          trace.querySelector('.run-trace__indicator')?.replaceWith(createRunIndicator(documentRef, 'writing'));
           phase.textContent = reply.textContent;
         }
       }
