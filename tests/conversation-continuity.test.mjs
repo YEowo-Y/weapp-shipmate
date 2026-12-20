@@ -573,6 +573,12 @@ test('a native cancel receipt only updates its own stopped model turn and never 
   const latest = app.status.textContent;
   requests[0].onCancelResult(false);
   assert.equal(app.status.textContent, latest);
+  app.view.retry(); await flushLive();
+  app.view.stop();
+  // Session search shares the live region and can write outside the conversation.
+  app.status.textContent = '已定位到匹配的消息。';
+  requests[2].onCancelResult(true);
+  assert.equal(app.status.textContent, '已定位到匹配的消息。');
   app.view.replaceMessages([]);
   requests[1].onCancelResult(false);
   assert.equal(app.status.textContent, '');
@@ -2194,6 +2200,71 @@ test('stream source changes clear their own successful copy announcement immedia
   });
 });
 
+test('opt-in run metrics count mounted batches and the final flush without capturing text', async () => {
+  const clock = frameClock();
+  let active, enabled = false, now = 0, revision = 2, reads = 0;
+  const entries = [];
+  const performance = {
+    now() { reads++; return now++; },
+    getEntriesByName(name, type) {
+      assert.equal(name, 'weapp-shipmate.agent.observe');
+      assert.equal(type, 'mark');
+      return enabled ? [{}] : [];
+    },
+    clearMeasures(name) { assert.equal(name, 'weapp-shipmate.agent.render'); entries.length = 0; },
+    measure(name, { start, detail }) { entries.push({ name, start, detail }); },
+  };
+  const app = harness([], { documentView: { ...clock.documentView, performance }, requireModel: true,
+    getSaveRevision() { assert.ok(enabled); return revision; },
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'PRIVATE_MODEL', label: 'Test' });
+  const start = async () => { app.view.submit({ input: 'PRIVATE_INPUT' }); await flushLive(); };
+  await start();
+  active.onDelta('PRIVATE_OUTPUT'); clock.draw(); app.view.stop();
+  assert.equal(reads, 0);
+  assert.deepEqual(entries, []);
+  enabled = true;
+  await start();
+  now = 5; active.onDelta('   '); clock.draw();
+  now = 10; active.onDelta('PRIVATE'); active.onDelta('_OUTPUT');
+  now = 22; clock.draw();
+  now = 30; active.onDelta('PRIVATE_TAIL');
+  revision++;
+  app.view.stop(); clock.draw();
+  assert.deepEqual(entries, [{ name: 'weapp-shipmate.agent.render', start: 0, detail: {
+    state: 'stopped', chunks: 4, batches: 3, firstTextMs: 23, maxQueueMs: 12, renderMs: 3, maxRenderMs: 1, workspaceWrites: 1,
+  } }]);
+  await start();
+  active.onDelta('PRIVATE_LAST'); app.view.stop();
+  assert.equal(entries.length, 1);
+  const { detail } = entries[0];
+  assert.deepEqual([detail.chunks, detail.batches, detail.workspaceWrites], [1, 1, 0]);
+  assert.ok(detail.firstTextMs > 0);
+  assert.doesNotMatch(JSON.stringify(entries), /PRIVATE/);
+  app.view.destroy();
+});
+
+test('remounting the latest page can reveal the first text without a streaming DOM batch', async () => {
+  const clock = frameClock();
+  let active, detail, at = 0;
+  const performance = {
+    now: () => at, getEntriesByName: () => [{}], clearMeasures() {},
+    measure(name, entry) { detail = entry.detail; },
+  };
+  const app = harness(longConversation(), { documentView: { ...clock.documentView, performance }, requireModel: true,
+    transport: args => { active = args; return new Promise(() => {}); } });
+  app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+  app.view.submit({ input: '检查项目' }); await flushLive();
+  app.view.focusMessage('message-1');
+  at = 10; active.onDelta('只在最后一页显示'); clock.draw();
+  assert.doesNotMatch(app.list.textContent, /只在最后一页显示/);
+  at = 30; app.jumpButton.dispatch('click');
+  assert.match(app.list.textContent, /只在最后一页显示/);
+  at = 50; app.view.stop();
+  assert.deepEqual([detail.chunks, detail.batches, detail.firstTextMs, detail.workspaceWrites], [1, 0, 30, null]);
+  app.view.destroy();
+});
+
 test('model progress starts on one line and keeps a reader-opened timeline through tool boundaries', async () => {
   const clock = frameClock();
   let active;
@@ -2204,10 +2275,16 @@ test('model progress starts on one line and keeps a reader-opened timeline throu
   const trace = () => app.list.querySelector('.run-trace');
   const phase = () => trace().querySelector('.run-trace__phase')?.textContent;
   const indicator = () => trace().querySelector('.run-trace__indicator');
+  const currentSteps = () => trace().querySelectorAll('.run-trace__step')
+    .filter(step => step.getAttribute('aria-current') === 'step').map(step => step.textContent);
   const waiting = indicator();
   assert.equal(trace().open, false);
   assert.equal(trace().dataset.progress, 'waiting');
   assert.equal(phase(), '等待模型回复');
+  const reply = trace().querySelector('[data-reply]');
+  assert.deepEqual(currentSteps(), ['等待模型回复']);
+  // Localized wording can change independently of the active phase.
+  reply.textContent = '正在撰写回答';
   active.onDelta('  '); clock.draw();
   assert.equal(indicator(), waiting);
   assert.equal(trace().dataset.progress, 'waiting');
@@ -2215,6 +2292,8 @@ test('model progress starts on one line and keeps a reader-opened timeline throu
   active.onDelta('开始检查'); clock.draw();
   assert.equal(trace().dataset.progress, 'writing');
   assert.equal(phase(), '正在撰写回答');
+  assert.equal(reply.dataset.reply, 'writing');
+  assert.deepEqual(currentSteps(), ['正在撰写回答']);
   const header = trace().querySelector('.run-trace__phase');
   const writing = indicator();
   assert.ok(writing && writing !== waiting);
@@ -2229,20 +2308,35 @@ test('model progress starts on one line and keeps a reader-opened timeline throu
   const tool = (type, extra = {}) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: 'a', ...extra });
   tool('tool-input-start');
   assert.equal(phase(), '等待模型提供参数');
+  const card = () => app.list.querySelector('[data-component="project-tool-a"]');
+  const status = () => card().querySelector('.component-status').textContent;
+  assert.equal(status(), '准备中');
+  assert.match(app.status.textContent, /等待模型提供参数/);
+  const preparing = card();
+  tool('tool-input-delta', { inputTextDelta: '{"kind":' });
+  assert.equal(card(), preparing);
+  assert.doesNotMatch(app.list.textContent, /"kind"/);
   tool('tool-input-available', { input: { kind: 'check', query: '' } });
   assert.equal(trace().open, true);
   assert.equal(trace().dataset.progress, 'tool');
   assert.equal(phase(), '等待本机返回结果');
-  assert.match(trace().querySelector('.run-trace__steps').textContent, /检查当前项目/);
+  assert.equal(status(), '请求本机执行');
+  assert.deepEqual(currentSteps(), ['检查当前项目 · 请求本机执行']);
+  assert.match(trace().querySelector('.run-trace__steps').textContent, /检查当前项目 · 请求本机执行/);
+  assert.match(app.status.textContent, /等待本机返回结果/);
   tool('tool-output-error', { errorText: '工具失败' });
   assert.equal(trace().open, true);
   assert.equal(trace().dataset.progress, 'waiting');
   assert.equal(phase(), '等待模型继续回复');
+  assert.equal(status(), '失败');
+  assert.deepEqual(currentSteps(), ['等待模型继续回复']);
+  assert.match(trace().querySelector('.run-trace__steps').textContent, /检查当前项目 · 失败/);
   active.onDelta('保留已有结果'); clock.draw();
   assert.equal(trace().dataset.progress, 'writing');
   assert.equal(phase(), '正在撰写回答');
   app.view.stop();
   assert.equal(trace().dataset.progress, undefined);
+  assert.deepEqual(currentSteps(), []);
   assert.equal(phase(), undefined);
   assert.equal(trace().open, true);
   assert.match(trace().textContent, /已收到部分回复/);
@@ -2313,7 +2407,7 @@ test('live trace follows visible text and tool events without rebuilding settled
   const tool = (type, extra = {}) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: 'one', ...extra });
   tool('tool-input-start');
   tool('tool-input-available', { input: { kind: 'check', query: '' } });
-  assert.deepEqual(running(), ['检查当前项目 · 执行中']);
+  assert.deepEqual(running(), ['检查当前项目 · 请求本机执行']);
   assert.doesNotMatch(app.list.querySelector('.run-trace__label').textContent, /生成中/);
   assert.match(app.status.textContent, /项目工具/);
   tool('tool-output-error', { errorText: '本次工具未完成' });
@@ -2355,6 +2449,26 @@ test('tool follow-up is announced while the reader stays on a previous page', as
   assert.match(app.list.querySelector('.run-trace').textContent, /正在撰写回答/);
   app.view.stop();
   app.view.destroy();
+});
+
+test('a lost stream leaves unconfirmed project tools without a result, while the turn fails', async () => {
+  for (const submitted of [false, true]) {
+    const app = harness([], { requireModel: true, transport: async ({ onToolEvent }) => {
+      const tool = { toolName: 'project_read', toolCallId: 'one' };
+      onToolEvent({ ...tool, type: 'tool-input-start' });
+      if (submitted) onToolEvent({ ...tool, type: 'tool-input-available', input: { kind: 'check', query: '' } });
+      throw new Error('连接中断');
+    } });
+    app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+    app.view.submit({ input: '检查项目' }); await flushLive();
+    assert.equal(app.view.getMessages().at(-1).status, 'error');
+    assert.equal(app.list.querySelector('.run-trace__tools').textContent, '1 次未收到结果');
+    const card = app.list.querySelector('[data-component="project-tool-one"]');
+    assert.equal(card.querySelector('.component-status').textContent, '未收到结果');
+    assert.equal(card.open, false);
+    assert.match(app.list.textContent, /连接中断/);
+    app.view.destroy();
+  }
 });
 
 test('a tool failure opens once even off-page and respects the reader on terminal updates', async () => {

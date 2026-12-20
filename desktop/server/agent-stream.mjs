@@ -2,6 +2,7 @@
 /* global ReadableStream, Response, TransformStream */
 import { streamText, tool, jsonSchema, stepCountIs, wrapLanguageModel } from 'ai';
 import { randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
@@ -10,6 +11,7 @@ import { ConnectionError } from './model-providers.mjs';
 import { AGENT_PROVIDERS, AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from '../src/shared/agent-contract.js';
 
 const id = value => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
+const runs = channel('weapp-shipmate.agent.run');
 const failure = () => new Error('项目助手未完成，请检查连接或项目后重试。');
 const recoveryMessages = Object.freeze({
   auth_required: '模型凭据已失效，请打开模型连接并重新连接。',
@@ -50,8 +52,15 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
   if (!id(requestId) || typeof projectToolRunner !== 'function') throw new ConnectionError('agent_unavailable', '本地项目工具不可用。', 409);
   const controller = new AbortController(), seen = new Set();
   let calls = 0, requests = 0, running = false, failed = false, finished = false, hasText = false, bytes = 0;
-  let errorMessage = failure().message;
-  const rememberError = error => { if (Object.hasOwn(recoveryMessages, error?.code)) errorMessage = recoveryMessages[error.code]; };
+  // Sample only at entry. Never expose identifiers, content or raw errors to diagnostics.
+  /** @type {{ start: number; firstTextMs: number | null; toolStart: number; toolDurationsMs: number[]; state: string; errorCode: string | null } | null} */
+  const timing = runs.hasSubscribers ? { start: performance.now(), firstTextMs: null, toolStart: 0, toolDurationsMs: [], state: 'complete', errorCode: null } : null;
+  let recoveryCode;
+  const rememberError = error => {
+    const code = error?.code;
+    if (typeof code === 'string' && Object.hasOwn(recoveryMessages, code)) recoveryCode = code;
+  };
+  const errorMessage = () => recoveryCode ? recoveryMessages[recoveryCode] : failure().message;
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
@@ -69,12 +78,13 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
   try {
     const options = { apiKey: key, fetch: async (url, init) => {
       // Bound SDK-internal continuations as well as visible model steps.
-      if (controller.signal.aborted || ++requests > 3) throw failure();
+      if (controller.signal.aborted || requests >= 3) throw failure();
+      requests++;
       let response;
       try { response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal }); }
-      catch { errorMessage = recoveryMessages.network_error; throw failure(); }
+      catch { recoveryCode = 'network_error'; throw failure(); }
       if (!response.ok) {
-        errorMessage = recoveryMessages[response.status === 401 ? 'auth_required' : response.status === 403 ? 'permission_denied' : response.status === 429 ? 'rate_limited' : 'provider_unavailable'];
+        recoveryCode = response.status === 401 ? 'auth_required' : response.status === 403 ? 'permission_denied' : response.status === 429 ? 'rate_limited' : 'provider_unavailable';
         await response.body?.cancel(); throw failure();
       }
       if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) { await response.body?.cancel(); throw failure(); }
@@ -133,12 +143,18 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
         async execute(input, { toolCallId }) {
           if (controller.signal.aborted || failed || running || seen.has(toolCallId) || calls >= 2 || !/^[\w-]{1,128}$/.test(toolCallId) || !validateAgentInput(input).ok) { failed = true; throw failure(); }
           seen.add(toolCallId); calls++; running = true;
+          if (timing) timing.toolStart = performance.now();
           try {
             const output = await Promise.race([projectToolRunner({ requestId, toolCallId, input, signal: controller.signal }), aborted]);
             if (controller.signal.aborted || !validateAgentResult(output).ok || output.kind !== input.kind) throw failure();
             return output;
-          } catch (error) { rememberError(error); failed = true; throw failure(); }
-          finally { running = false; }
+          } catch (error) {
+            if (timing) timing.errorCode = 'tool_failed';
+            rememberError(error); failed = true; throw failure();
+          } finally {
+            running = false;
+            if (timing) timing.toolDurationsMs.push(performance.now() - timing.toolStart);
+          }
         },
         toModelOutput: ({ output }) => body.agent.shareResults ? { type: 'json', value: output } : { type: 'text', value: hiddenResult },
       }) },
@@ -148,7 +164,7 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
       },
       prepareStep() { if (failed || controller.signal.aborted) throw failure(); return {}; },
     });
-    const iterator = result.toUIMessageStream({ generateMessageId: randomUUID, sendReasoning: false, sendSources: false, onError: () => errorMessage })[Symbol.asyncIterator]();
+    const iterator = result.toUIMessageStream({ generateMessageId: randomUUID, sendReasoning: false, sendSources: false, onError: errorMessage })[Symbol.asyncIterator]();
     while (true) {
       const { value, done } = await Promise.race([iterator.next(), aborted]);
       if (done) break;
@@ -161,11 +177,14 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
       }
       if (value.type === 'error' || value.type === 'tool-input-error' || value.type === 'tool-output-error') {
         failed = true;
-        emit({ ...value, errorText: errorMessage });
+        emit({ ...value, errorText: errorMessage() });
         continue;
       }
       if (value.type === 'abort') throw failure();
-      if (value.type === 'text-delta' && value.delta.trim()) hasText = true;
+      if (!hasText && value.type === 'text-delta' && value.delta.trim()) {
+        hasText = true;
+        if (timing) timing.firstTextMs = performance.now() - timing.start;
+      }
       const { providerMetadata: _providerMetadata, ...publicEvent } = value;
       emit(publicEvent);
     }
@@ -173,9 +192,22 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
     emit({ type: 'finish', finishReason: 'stop' });
   } catch (error) {
     rememberError(error);
-    emit({ type: 'error', errorText: signal?.aborted ? '已停止项目助手，已有结果保留在本机。' : controller.signal.aborted ? '项目助手执行超时，已有结果保留在本机。' : errorMessage });
+    if (timing) {
+      timing.state = signal?.aborted ? 'stopped' : 'error';
+      timing.errorCode = signal?.aborted ? 'canceled' : controller.signal.aborted ? 'timeout' : recoveryCode ?? timing.errorCode ?? 'run_failed';
+    }
+    emit({ type: 'error', errorText: signal?.aborted ? '已停止项目助手，已有结果保留在本机。' : controller.signal.aborted ? '项目助手执行超时，已有结果保留在本机。' : errorMessage() });
   } finally {
     clearTimeout(timer); signal?.removeEventListener('abort', abort); controller.abort();
     if (!res.destroyed) { res.write('data: [DONE]\n\n'); res.end(); }
+    if (timing) {
+      const end = performance.now();
+      // Abort can settle the stream before the tool's finally block runs.
+      runs.publish({
+        state: timing.state, errorCode: timing.errorCode, requestCount: requests, toolCount: calls,
+        durationMs: end - timing.start, firstTextMs: timing.firstTextMs,
+        toolDurationsMs: running ? [...timing.toolDurationsMs, end - timing.toolStart] : timing.toolDurationsMs,
+      });
+    }
   }
 }

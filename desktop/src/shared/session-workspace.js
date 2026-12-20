@@ -349,6 +349,7 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
   input.disabled = sendButton.disabled = false;
   conversation = mountConversation({ ...conversationOptions, input, sendButton, scroll, list, status, jumpButton,
     initialMessages: [], deferInitialRender: true,
+    getSaveRevision: () => persistence?.getState().revision,
     // Full-list observers still receive an independent snapshot on every chunk.
     onStreamMessage: conversationOptions.onMessagesChange ? undefined : (message, pendingFrame) => {
       const session = current();

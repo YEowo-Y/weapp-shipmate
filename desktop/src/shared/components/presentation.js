@@ -12,18 +12,35 @@ const reviews = Object.freeze({
   stale: Object.freeze({ label: '差异已失效', summary: '差异已失效；请基于最新内容重新生成。', tone: 'warning', canApprove: false, canReject: false, canRegenerate: true, canRollback: false }),
 });
 const tools = Object.freeze({
-  running: Object.freeze({ label: '执行中', tone: 'active' }),
-  success: Object.freeze({ label: '成功', tone: 'success' }),
-  fail: Object.freeze({ label: '失败', tone: 'danger' }),
-  canceled: Object.freeze({ label: '已停止', tone: 'neutral' }),
+  running: Object.freeze({ label: '执行中', tone: 'active', icon: 'clock', phase: 'running', settle: 'pending' }),
+  success: Object.freeze({ label: '成功', tone: 'success', icon: 'check', phase: 'success', settle: 'completed' }),
+  fail: Object.freeze({ label: '失败', tone: 'danger', icon: 'circle-alert', phase: 'error', settle: 'failed' }),
+  canceled: Object.freeze({ label: '已停止', tone: 'neutral', icon: 'square', phase: 'error', settle: 'canceled' }),
 });
 const runs = Object.freeze({
-  idle: Object.freeze({ label: '准备就绪', announcement: '准备就绪', tone: 'neutral' }),
-  working: Object.freeze({ label: '准备中', announcement: '正在准备本地演示…', tone: 'active' }),
-  streaming: Object.freeze({ label: '生成中', announcement: '正在生成…', tone: 'active' }),
-  complete: Object.freeze({ label: '已完成', announcement: '生成完成。', tone: 'success' }),
-  stopped: Object.freeze({ label: '已停止', announcement: '已停止，已保留生成内容。', tone: 'neutral' }),
-  error: Object.freeze({ label: '失败', announcement: '运行失败，可重试本次请求。', tone: 'danger' }),
+  idle: Object.freeze({ label: '准备就绪', announcement: '准备就绪', icon: 'clock', tone: 'neutral' }),
+  working: Object.freeze({ label: '准备中', announcement: '正在准备本地演示…', icon: 'loader-circle', tone: 'active' }),
+  streaming: Object.freeze({ label: '生成中', announcement: '正在生成…', icon: 'loader-circle', tone: 'active' }),
+  complete: Object.freeze({ label: '已完成', announcement: '生成完成。', icon: 'check', tone: 'success' }),
+  stopped: Object.freeze({ label: '已停止', announcement: '已停止，已保留生成内容。', icon: 'square', tone: 'neutral' }),
+  error: Object.freeze({ label: '失败', announcement: '运行失败，可重试本次请求。', icon: 'circle-alert', tone: 'danger' }),
+});
+
+export const replyPhase = Object.freeze({
+  waiting: '等待模型回复', resuming: '等待模型继续回复', writing: '正在撰写回答', writingIcon: 'pencil',
+});
+// Only the reply can confirm execution. A complete input proves a request, not a result.
+const projectTools = Object.freeze({
+  preparing: Object.freeze({ ...tools.running, label: '准备中', tone: 'neutral', pending: '等待模型提供参数',
+    announcement: '正在准备项目工具，等待模型提供参数。', detail: '等待模型提供参数，工具尚未启动。' }),
+  running: Object.freeze({ ...tools.running, label: '请求本机执行', tone: 'neutral', pending: '等待本机返回结果',
+    announcement: '已请求本机执行项目工具，等待本机返回结果。', detail: '等待本机工具返回结果…' }),
+  success: Object.freeze({ ...tools.success, pending: undefined,
+    announcement: `项目工具已返回，${replyPhase.resuming}。`, detail: '' }),
+  fail: Object.freeze({ ...tools.fail, pending: undefined,
+    announcement: `项目工具未完成，${replyPhase.resuming}。`, detail: '工具未完成，请查看执行错误。' }),
+  canceled: Object.freeze({ ...tools.canceled, label: '未收到结果', pending: undefined,
+    announcement: '未收到项目工具结果。', detail: '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。' }),
 });
 /**
  * @template {Record<string, unknown>} Table
@@ -40,16 +57,10 @@ function lookup(table, state, kind) {
 export const getReviewPresentation = state => lookup(reviews, state, 'review');
 /** @param {unknown} state */
 export const getToolPresentation = state => lookup(tools, state, 'tool');
-// Three visual phases (open-claude-ui McpToolDecisionCard): running → success | error.
-// A user stop settles as a quiet error-phase card, like upstream `user_denied`.
-const toolPhases = Object.freeze({
-  running: Object.freeze({ phase: 'running', settle: 'pending' }),
-  success: Object.freeze({ phase: 'success', settle: 'completed' }),
-  fail: Object.freeze({ phase: 'error', settle: 'failed' }),
-  canceled: Object.freeze({ phase: 'error', settle: 'canceled' }),
-});
-/** @param {unknown} state */
-export const getToolPhase = state => lookup(toolPhases, state, 'tool');
+/** @param {NonNullable<import('../session-store.js').SessionSnapshot['sessions'][number]['messages'][number]['tool']>} tool */
+export function getProjectToolPresentation(tool) {
+  return lookup(projectTools, tool.state === 'running' && !tool.parameters ? 'preparing' : tool.state, 'project tool');
+}
 /**
  * @param {unknown} state
  * @param {{ result?: unknown; error?: { message?: unknown; code?: unknown } | null; kind?: string }} [options]

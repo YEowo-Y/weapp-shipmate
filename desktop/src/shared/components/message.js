@@ -4,7 +4,7 @@ import { STAGES } from '../stages.js';
 import { validateGuideResult } from '../guide-contract.js';
 import { formatRuleActions, formatRuleConfidence } from '../guide-artifact.js';
 import { validateDemoResult } from '../demo-result.js';
-import { getReviewPresentation, getToolPresentation, getToolPhase, getToolOutputPresentation, getRunPresentation, formatTraceLabel } from './presentation.js';
+import { getReviewPresentation, getToolPresentation, getProjectToolPresentation, replyPhase, getToolOutputPresentation, getRunPresentation, formatTraceLabel } from './presentation.js';
 import { createIcon } from './icons.js';
 import { renderMessageText } from './message-markdown.js';
 
@@ -21,7 +21,7 @@ import { renderMessageText } from './message-markdown.js';
 /** @typedef {import('../guide-contract.js').GuideResult} GuideResult */
 /** @typedef {{ result?: unknown; error?: SessionMessage['error']; messageId?: string; provenance?: SessionMessage['provenance'] }} ToolCardContext */
 /** @typedef {Omit<NonNullable<SessionMessage['trace']>, 'kind'> & { kind?: 'guide' | 'model' }} RunTrace */
-/** @typedef {{ label: string; phase: ReturnType<typeof getToolPhase>['phase'] | 'stopped'; reply?: 'waiting' | 'writing'; tool?: boolean; pending?: string }} TraceStep */
+/** @typedef {{ label: string; phase: ReturnType<typeof getToolPresentation>['phase'] | 'stopped'; reply?: 'waiting' | 'writing'; tool?: boolean; pending?: string }} TraceStep */
 
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
@@ -45,21 +45,31 @@ function action(doc, label, name, messageId) {
   return node;
 }
 // Tool cards expose one of three visual phases plus why they settled.
-/** @param {HTMLElement} card @param {MessageTool['state']} state */
-function applyToolPhase(card, state) {
-  const { phase, settle } = getToolPhase(state);
-  card.dataset.toolPhase = phase;
-  card.dataset.settle = settle;
+/** @param {HTMLElement} card @param {Pick<ReturnType<typeof getToolPresentation>, 'phase' | 'settle'>} view */
+function applyToolPhase(card, view) {
+  card.dataset.toolPhase = view.phase;
+  card.dataset.settle = view.settle;
 }
-// Only an outstanding request spins. Incoming text is its own progress signal.
-const statusIcons = {
-  idle: 'clock', working: 'loader-circle', streaming: 'loader-circle', running: 'clock',
-  writing: 'pencil', complete: 'check', success: 'check', error: 'circle-alert', fail: 'circle-alert',
-  stopped: 'square', canceled: 'square',
-};
-/** @param {Document} doc @param {RunTrace['state'] | 'writing'} state */
-export function createRunIndicator(doc, state) {
-  return createIcon(doc, statusIcons[state], 'run-trace__indicator');
+/** @param {Document} doc @param {'run-trace' | 'tool-details'} kind @param {string} icon @param {HTMLElement[]} labels */
+function agentSummary(doc, kind, icon, labels) {
+  const summary = element(doc, 'summary', `${kind}__header`);
+  summary.append(createIcon(doc, icon, kind === 'run-trace' ? 'run-trace__indicator' : 'tool-details__icon'),
+    ...labels, createIcon(doc, 'chevron-right', `${kind}__chevron`));
+  return summary;
+}
+/** @param {HTMLElement} trace */
+export function showWriting(trace) {
+  if (trace.dataset.progress === 'writing') return;
+  const step = trace.querySelector('[data-reply="waiting"]');
+  if (!step) return;
+  step.setAttribute('data-reply', 'writing');
+  step.textContent = replyPhase.writing;
+  const phase = trace.querySelector('.run-trace__phase');
+  if (phase) {
+    trace.dataset.progress = 'writing';
+    trace.querySelector('.run-trace__indicator')?.replaceWith(createIcon(trace.ownerDocument, replyPhase.writingIcon, 'run-trace__indicator'));
+    phase.textContent = replyPhase.writing;
+  }
 }
 /** @param {Document} doc @param {{ label: string; tone: string }} presentation */
 function badge(doc, presentation) {
@@ -93,14 +103,15 @@ export function createToolCard(doc, tool, context = {}) {
   if (tool.state == null) return element(doc, 'p', 'tool-output-message', `${tool.label || '工具'} · 状态未记录`);
   if (tool.kind === 'project') return createProjectToolCard(doc, tool, context);
   const imported = tool.provenance === 'imported' || context.provenance === 'imported';
-  const view = imported ? { label: `历史记录：${getToolPresentation(tool.state).label} · 未核验`, tone: 'neutral' } : getToolPresentation(tool.state);
+  const state = getToolPresentation(tool.state);
+  const view = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : state;
   const card = element(doc, 'details', 'tool-details');
   card.dataset.component = 'tool';
   card.dataset.toolState = card.dataset.state = String(tool.state);
-  applyToolPhase(card, tool.state);
+  applyToolPhase(card, state);
   card.open = tool.state === 'fail';
   const header = element(doc, 'summary', 'tool-details__header');
-  if (tool.state !== 'running') header.append(createIcon(doc, statusIcons[tool.state], 'tool-details__icon'));
+  if (tool.state !== 'running') header.append(createIcon(doc, state.icon, 'tool-details__icon'));
   header.append(element(doc, 'span', 'tool-details__title', tool.label), badge(doc, view));
   const body = element(doc, 'div', 'tool-details__body');
   body.append(element(doc, 'p', 'tool-identity', imported ? '导入历史 · 工具输出未在本机核验' : `${tool.name || 'demo_preflight'} · ${tool.kind === 'guide' ? '本机已收录规则 · 未扫描项目' : '只读本地演示'}`));
@@ -157,17 +168,12 @@ function createProjectToolCard(doc, tool, context) {
   const card = element(doc, 'details', 'tool-details');
   card.dataset.component = `project-tool-${tool.toolCallId}`;
   card.dataset.toolState = card.dataset.state = String(tool.state);
-  applyToolPhase(card, tool.state);
+  const state = getProjectToolPresentation(tool);
+  applyToolPhase(card, state);
   card.open = tool.state === 'fail';
-  const header = element(doc, 'summary', 'tool-details__header');
-  if (tool.state) header.append(createIcon(doc, statusIcons[tool.state], 'tool-details__icon'));
-  const state = tool.state === 'canceled' ? { label: '未收到结果', tone: 'neutral' } : getToolPresentation(tool.state);
-  const preparing = tool.state === 'running' && !tool.parameters && !imported;
   const title = element(doc, 'span', 'tool-details__title', tool.label);
-  const status = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' }
-    : tool.state === 'running' ? { label: preparing ? '准备中' : '请求本机执行', tone: 'neutral' } : state;
-  header.append(title, badge(doc, status));
-  header.append(createIcon(doc, 'chevron-right', 'tool-details__chevron'));
+  const status = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : state;
+  const header = agentSummary(doc, 'tool-details', state.icon, [title, badge(doc, status)]);
   const body = element(doc, 'div', 'tool-details__body');
   if (imported) body.append(element(doc, 'p', 'tool-identity', '导入历史 · 尚未核验本机报告'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
@@ -203,9 +209,7 @@ function createProjectToolCard(doc, tool, context) {
     title.append(element(doc, 'span', 'tool-details__notice', '摘要不可用'));
     body.append(element(doc, 'p', 'tool-output-message', '工具已结束，未收到格式有效的结果摘要。'));
   } else {
-    const message = tool.state === 'canceled' ? '本轮未收到工具结果。可查看本机运行记录，工具不会自动重试。'
-      : tool.state === 'fail' ? context.error?.message || '工具未完成，请查看执行错误。'
-      : preparing ? '等待模型提供参数，工具尚未启动。' : '等待本机工具返回结果…';
+    const message = (tool.state === 'fail' && context.error?.message) || state.detail;
     body.append(element(doc, 'p', 'tool-output-message', message));
   }
   card.append(header, body); return card;
@@ -394,20 +398,16 @@ export function getTraceSteps(message, writing) {
   const steps = [{ label: '已接收请求', phase: 'success' }];
   for (const part of parts) {
     if (part.type !== 'tool' || !part.tool?.state || !TOOL_STATES.has(part.tool.state)) continue;
-    const canceled = part.tool.state === 'canceled';
-    const label = part.tool.kind === 'project' && canceled ? '未收到结果' : getToolPresentation(part.tool.state).label;
-    const phase = canceled ? 'stopped' : getToolPhase(part.tool.state).phase;
-    const tool = part.tool.kind === 'project';
-    // The card already names the tool. Show what the run is waiting for.
-    const pending = tool && phase === 'running' ? (part.tool.parameters ? '等待本机返回结果' : '等待模型提供参数') : undefined;
-    const status = pending && !part.tool.parameters ? '准备中' : label;
-    steps.push({ label: `${part.tool.label || '工具'} · ${status}`, phase, tool, pending });
+    const project = part.tool.kind === 'project' ? getProjectToolPresentation(part.tool) : undefined;
+    const view = project ?? getToolPresentation(part.tool.state);
+    const phase = view.settle === 'canceled' ? 'stopped' : view.phase;
+    steps.push({ label: `${part.tool.label || '工具'} · ${view.label}`, phase, tool: Boolean(project), pending: project?.pending });
   }
   if (live) {
     if (!steps.some(step => step.phase === 'running')) {
-      const waiting = !message.live ? '正在准备' : steps.length > 1 ? '等待模型继续回复' : '等待模型回复';
+      const waiting = !message.live ? '正在准备' : steps.length > 1 ? replyPhase.resuming : replyPhase.waiting;
       const started = writing ?? (parts.at(-1)?.type !== 'tool' && Boolean(message.text?.trim()));
-      steps.push({ label: started ? '正在撰写回答' : waiting, phase: 'running', reply: started ? 'writing' : 'waiting' });
+      steps.push({ label: started ? replyPhase.writing : waiting, phase: 'running', reply: started ? 'writing' : 'waiting' });
     }
   } else if (message.text?.trim() || parts.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim())) {
     const partial = message.live && (message.status === 'stopped' || message.status === 'error');
@@ -428,20 +428,19 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   const running = isLiveRun(trace.state);
   card.dataset.component = 'run-trace';
   card.dataset.state = trace.state;
-  card.dataset.tone = getRunPresentation(trace.state).tone;
+  const view = getRunPresentation(trace.state);
+  card.dataset.tone = view.tone;
   card.dataset.live = String(running);
   const current = running && live && steps.find(step => step.phase === 'running');
   if (current) card.dataset.progress = current.reply ?? 'tool';
   card.open = running && !current;
-  const summary = element(doc, 'summary');
-  const indicator = createRunIndicator(doc, card.dataset.progress === 'writing' ? 'writing' : trace.state);
-  const label = element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model'));
-  summary.append(indicator);
-  if (current) summary.append(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
-  summary.append(label);
+  const labels = [];
+  if (current) labels.push(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
+  labels.push(element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')));
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
     const list = element(doc, 'ol', 'run-trace__steps');
+    list.setAttribute('role', 'list');
     list.setAttribute('aria-label', '公开执行步骤');
     let calls = 0, failed = 0, stopped = 0;
     for (const step of steps) {
@@ -452,7 +451,8 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
       }
       const item = element(doc, 'li', 'run-trace__step', step.label);
       item.dataset.phase = step.phase;
-      if (step.reply) item.dataset.reply = 'true';
+      if (step.phase === 'running') item.setAttribute('aria-current', 'step');
+      if (step.reply) item.dataset.reply = step.reply;
       list.append(item);
     }
     if (calls > 1 || failed || stopped || imported) {
@@ -463,12 +463,12 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
       if (stopped) info.push(`${stopped} 次未收到结果`);
       const tools = element(doc, 'span', 'run-trace__tools', info.join(' · '));
       if (failed) tools.dataset.tone = 'danger';
-      summary.append(tools);
+      labels.push(tools);
     }
     body.append(list);
   }
-  summary.append(createIcon(doc, 'chevron-right', 'run-trace__chevron'));
-  card.append(summary, body);
+  const icon = card.dataset.progress === 'writing' ? replyPhase.writingIcon : view.icon;
+  card.append(agentSummary(doc, 'run-trace', icon, labels), body);
   body.append(element(doc, 'p', 'run-trace__source', `运行 #${trace.runId} · ${imported ? '导入历史 · 未核验' : live ? `真实模型 · ${live.providerId} · ${live.label || live.model}` : trace.kind === 'guide' ? '本机规则工具' : trace.kind === 'model' ? '真实模型' : '本地演示'} · 会话记录，不含可恢复的执行检查点`));
   return card;
 }

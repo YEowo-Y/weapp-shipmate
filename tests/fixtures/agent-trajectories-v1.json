@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "scope": "Scripted SDK trajectories. Each visibleToModel entry lists the local summaries visible on one upstream request.",
+  "prompt": "生成上线清单，再查一下诱导分享的拒因。",
+  "inputs": [
+    { "kind": "guide", "query": "" },
+    { "kind": "explain", "query": "诱导分享" }
+  ],
+  "cases": [
+    { "id": "private-results", "shareResults": false, "secondTool": "success", "visibleToModel": [[], [], []], "resultCount": 2, "terminal": "finish" },
+    { "id": "second-fails", "shareResults": false, "secondTool": "fail", "visibleToModel": [[], []], "resultCount": 1, "terminal": "failed" },
+    { "id": "stop-during-second", "shareResults": false, "secondTool": "stop", "visibleToModel": [[], []], "resultCount": 1, "terminal": "stopped" },
+    { "id": "shared-results", "shareResults": true, "secondTool": "success", "visibleToModel": [[], ["guide"], ["guide", "explain"]], "resultCount": 2, "terminal": "finish" }
+  ]
+}
