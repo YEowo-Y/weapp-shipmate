@@ -2417,6 +2417,8 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   active.onToolEvent({ type: 'tool-input-start', toolCallId: 'one', toolName: 'project_read' });
   assert.equal(clock.frames.size, 0);
   assert.deepEqual(visibleParts(), ['先检查']);
+  const preparing = app.list.querySelector('[data-component="project-tool-one"]');
+  assert.match(preparing.querySelector('summary').textContent, /项目只读工具.*准备中/);
   active.onToolEvent({ type: 'tool-input-available', toolCallId: 'one', toolName: 'project_read', input: { kind: 'check', query: '' } });
   active.onToolEvent({ type: 'tool-output-available', toolCallId: 'one', output: result });
   const settled = app.list.querySelector('[data-component="project-tool-one"]');
@@ -2449,6 +2451,7 @@ test('project agent preserves ordered multi-tool facts and text, opens local art
   assert.equal(message.parts[3].tool.state, 'canceled');
   assert.ok(app.list.querySelector('[data-component="project-tool-one"]') === settled);
   assert.equal(app.list.querySelector('.run-trace__tools').textContent, '2 次工具请求 · 1 次未收到结果');
+  assert.doesNotMatch(app.list.textContent, /正在准备项目只读工具|准备中/);
   active.onToolEvent({ type: 'tool-output-available', toolCallId: 'two', output: result });
   assert.equal(message.parts[3].tool.state, 'canceled');
   assert.match(app.list.textContent, /未收到结果/);
