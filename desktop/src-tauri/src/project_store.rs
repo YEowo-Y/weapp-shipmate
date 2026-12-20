@@ -1406,27 +1406,25 @@ async fn run_internal_guarded(
         let (mut run, directory, _) = store.access(&app, |c| {
             begin(c, project_id, kind, run_id, subject, version)
         })?;
-        let prepared = (|| {
-            if let Some((request_id, session_id, tool_call_id)) = linkage {
-                run.agent_request_id = Some(request_id);
-                run.session_id = Some(session_id);
-                run.tool_call_id = Some(tool_call_id);
-            }
-            let (input, include_preflight_evidence) = store.access(&app, |c| {
-                prepare_run_input(c, &mut run, &query, user_directed)
-            })?;
-            if run.kind == "check" {
-                crate::tool_runner::directory(
-                    directory
-                        .as_deref()
-                        .ok_or_else(|| crate::error::DesktopError::validation("项目目录缺失。"))?,
-                )?;
-            }
-            let mut command = crate::runtime::node_command(&app, "src/project-tool.mjs", false)?;
-            command.arg(&run.kind).arg(encode(&input)?);
-            Ok::<_, crate::error::DesktopError>((command, include_preflight_evidence))
-        })();
-        let (command, include_preflight_evidence) = match prepared {
+        let prepared =
+            (|| {
+                if let Some((request_id, session_id, tool_call_id)) = linkage {
+                    run.agent_request_id = Some(request_id);
+                    run.session_id = Some(session_id);
+                    run.tool_call_id = Some(tool_call_id);
+                }
+                let (input, include_preflight_evidence) = store.access(&app, |c| {
+                    prepare_run_input(c, &mut run, &query, user_directed)
+                })?;
+                if run.kind == "check" {
+                    crate::tool_runner::directory(directory.as_deref().ok_or_else(|| {
+                        crate::error::DesktopError::validation("项目目录缺失。")
+                    })?)?;
+                }
+                let command = crate::runtime::node_command(&app, "src/project-tool.mjs", false)?;
+                Ok::<_, crate::error::DesktopError>((command, input, include_preflight_evidence))
+            })();
+        let (command, input, include_preflight_evidence) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 return store
@@ -1445,7 +1443,15 @@ async fn run_internal_guarded(
             None => Ok(()),
         };
         let result = validate()
-            .and_then(|()| reservation.run_reserved_outcome(command, run.kind == "check"))
+            .and_then(|()| {
+                reservation.run_project(
+                    command,
+                    run.project_id.as_deref().unwrap_or_default(),
+                    &run.kind,
+                    &input,
+                    crate::tool_runner::TIMEOUT,
+                )
+            })
             .and_then(|text| validate().map(|()| text));
         let mut preflight_evidence = None;
         let outcome =

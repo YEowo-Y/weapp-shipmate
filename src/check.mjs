@@ -6,7 +6,7 @@ import { attachCheckEvidence } from "./check-evidence.mjs";
 
 /**
  * @param {string} dir 小程序项目目录
- * @param {{subjectType?:string, includeDrafts?:boolean, evidence?:boolean, onEvidence?:(report: ReturnType<typeof attachCheckEvidence>) => void, onRules?:(rules: ReturnType<typeof loadData>["rules"]) => void}} opts
+ * @param {{subjectType?:string, includeDrafts?:boolean, evidence?:boolean, onEvidence?:(report: ReturnType<typeof attachCheckEvidence>, rootParts:string[]) => void, onRules?:(rules: ReturnType<typeof loadData>["rules"]) => void}} opts
  */
 export function runCheck(dir, { subjectType, includeDrafts = false, evidence = false, onEvidence, onRules } = {}) {
   // FX-06 校验下沉到引擎层（V1）：非法主体直接拒绝。此前只有 CLI 校验，MCP 客户端传入
@@ -15,7 +15,7 @@ export function runCheck(dir, { subjectType, includeDrafts = false, evidence = f
     throw new Error(`非法 subject：${subjectType}（可选值：${SUBJECT_ENUM.join(" | ")}）`);
   const preserveEvidencePaths = onEvidence !== undefined;
   const collectEvidence = evidence || preserveEvidencePaths;
-  const scan = scanProject(dir, { evidence: collectEvidence, preserveEvidencePaths });
+  const { rootParts = [], ...scan } = scanProject(dir, { evidence: collectEvidence, preserveEvidencePaths });
   const collected = scan.evidence;
   if (collectEvidence) delete scan.evidence;
   const { rules } = loadData({ includeDrafts });
@@ -46,6 +46,7 @@ export function runCheck(dir, { subjectType, includeDrafts = false, evidence = f
   for (const finding of crossChecks(scan)) items.push(finding);
 
   const notes = [];
+  if (rootParts.length) notes.push(`按 project.config.json 的 miniprogramRoot 仅检查 \`${rootParts.join("/")}/\`，证据位置相对所选项目目录。`);
   if (scan.readErrors) notes.push(`⚠️ ${scan.readErrors} 次文件或目录读取失败，扫描范围不完整，请恢复访问后重新检查。`);
   if (scan.skippedLinks) notes.push(`已跳过 ${scan.skippedLinks} 个符号链接或目录联接；不读取链接目标，本次结果不支持完整范围比较。`);
   // FX-14：扫描 0 个文件时"未命中任何规则"是虚假安心（指错目录是新手最常见的第一步错误），
@@ -79,6 +80,6 @@ export function runCheck(dir, { subjectType, includeDrafts = false, evidence = f
   const report = { command: "check", meta: { summary, scan }, items, notes };
   if (!collectEvidence) return report;
   const enriched = attachCheckEvidence(report, rules, collected, { preserveEvidencePaths });
-  onEvidence?.(enriched);
+  onEvidence?.(enriched, rootParts);
   return evidence ? enriched : report;
 }

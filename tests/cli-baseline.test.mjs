@@ -164,6 +164,25 @@ test("partial and unavailable evidence exclude their rule on either side", t => 
   assert.deepEqual(previousOnly.items, []);
 });
 
+test("changing miniprogramRoot invalidates comparisons and keeps evidence relative to the workspace", t => {
+  const { project, baseline } = workspace(t);
+  const select = app => writeFileSync(join(project, "project.config.json"), JSON.stringify({ miniprogramRoot: app }));
+  for (const app of ["one", "two"]) {
+    mkdirSync(join(project, app));
+    writeFileSync(join(project, app, "app.json"), "{}");
+    writeFileSync(join(project, app, "app.js"), originalSource);
+  }
+  select("one/");
+  const before = save(project, baseline);
+  assert.equal(before.items[0].evidence.locations[0].file, "one/app.js");
+  select("./one");
+  assert.equal(report(compare(project, baseline)).meta.baseline.status, "compared");
+  select("two");
+  const next = report(compare(project, baseline));
+  assert.deepEqual(next.meta.baseline.reasonCodes, ["scan-policy-changed"]);
+  assert.notEqual(next.meta.scan.scope.filesHash, before.meta.scan.scope.filesHash);
+});
+
 test("comparison uses effective subject, scan policy, CLI version, rules and project root", t => {
   const { dir, project, baseline } = workspace(t);
   const prior = save(project, baseline, ["--subject", "个人"]);

@@ -5,7 +5,8 @@ import MarkdownIt from './vendor/markdown-it/markdown-it.esm.min.mjs';
 /** @typedef {{ tag: string; children: MessageNode[]; attrs: Record<string, string>; text?: string }} MessageNode */
 /** @typedef {{ messageId: string; partIndex: string; copyCode: boolean }} RenderContext */
 
-/** @typedef {{ entries: { source: string; nodes: MessageNode[] }[]; references?: string }} InlineCache */
+/** @typedef {{ source: string; nodes: MessageNode[]; boundary?: { offset: number; count: number } }} InlineEntry */
+/** @typedef {{ entries: InlineEntry[]; references?: string; prefix?: { source: string; nodes: MessageNode[] }; line?: MarkdownToken[] }} InlineCache */
 const options = { html: false, breaks: true, linkify: false, typographer: false };
 const markdown = new MarkdownIt(options);
 /** @type {MarkdownIt | undefined} */
@@ -47,12 +48,14 @@ function linkAttrs(value) {
  * @param {RenderContext} context
  * @param {string} [path]
  * @param {(token: MarkdownToken, path: string) => MessageNode[]} [inline]
+ * @param {number} [offset]
  */
-function tokenTree(tokens, context, path = '', inline) {
+function tokenTree(tokens, context, path = '', inline, offset = 0) {
   /** @type {MessageNode[]} */
   const root = [];
   const stack = [root];
   tokens.forEach((token, index) => {
+    index += offset;
     // markdown-it marks the paired paragraph tokens of a tight list hidden.
     if (token.hidden) return;
     const key = `${context.partIndex}:${path}${index}`;
@@ -119,6 +122,7 @@ function tokenTree(tokens, context, path = '', inline) {
 // result once per top-level block before walking any of its DOM descendants.
 /** @param {MessageNode} a @param {MessageNode} b */
 function sameBlock(a, b) {
+  if (a === b) return true;
   if (a.tag !== b.tag || a.text !== b.text || a.children.length !== b.children.length) return false;
   for (const name in a.attrs) if (a.attrs[name] !== b.attrs[name]) return false;
   for (const name in b.attrs) if (!(name in a.attrs)) return false;
@@ -135,7 +139,7 @@ function reconcile(host, descriptors, topLevel = false) {
   descriptors.forEach((next, index) => {
     let node = host.children[index];
     const previous = node && rendered.get(node);
-    if (topLevel && previous && sameBlock(previous, next)) return;
+    if (previous === next || (topLevel && previous && sameBlock(previous, next))) return;
     if (!node || previous?.tag !== next.tag) {
       const replacement = host.ownerDocument.createElement(next.tag);
       if (node) node.replaceWith(replacement);
@@ -193,35 +197,72 @@ export function messageSearchText(value, role = 'assistant') {
   return result;
 }
 
-// Parse all blocks on every frame. A later definition can change any earlier
-// link or image, so compare markdown-it's full label -> { title, href } table.
+// A literal text run after a closed link or emphasis can start a fresh inline
+// parse. Keep that run live for delimiter look-behind. Any unmatched opener
+// in earlier text (including a pending entity, escape or reference) forbids it.
+/** @param {string} source @param {Record<string, unknown>} env @param {RenderContext} context @param {string} path @param {InlineEntry} [entry] */
+function streamInline(source, env, context, path, entry) {
+  if (entry?.source === source) return entry;
+  const previous = entry?.boundary && source.startsWith(entry.source) ? entry : undefined;
+  let boundary = previous?.boundary;
+  const input = streamContent(source.slice(boundary?.offset ?? 0));
+  const children = markdown.parseInline(input, env)[0].children || [];
+  const tail = tokenTree(children, context, path);
+  const nodes = previous && boundary ? previous.nodes.slice(0, boundary.count).concat(tail) : tail;
+  const last = children.at(-1);
+  if (!env.references && last?.type === 'text' && /^[\p{L}\p{N} ，。]/u.test(last.content)
+      && /^(link|strong|em)_close$/.test(children.at(-2)?.type || '') && input.endsWith(last.content)
+      && children.every(token => token.type !== 'text' || !/[[*_~!<&\\\x60]/.test(token.content))) {
+    boundary = { offset: source.length - last.content.length, count: nodes.length - 1 };
+  }
+  return { source: previous ? streamContent(source) : input, nodes, boundary };
+}
+
 /** @param {string} source @param {RenderContext} context @param {InlineCache} stream */
 function streamTree(source, context, stream) {
   blocks ??= new MarkdownIt(options).disable('inline');
   /** @type {Record<string, unknown>} */
   const env = {};
-  const tokens = blocks.parse(source, env);
+  if (stream.prefix && !source.startsWith(stream.prefix.source)) stream.prefix = undefined;
+  const prefix = stream.prefix;
+  const tail = source.slice(prefix?.source.length ?? 0);
+  // A single line beginning with a letter stays a paragraph until a line
+  // break. Leave NUL and trailing ASCII whitespace to markdown-it.
+  const single = /^\p{L}/u.test(tail) && !/[\n\0]|[ \t]$/.test(tail);
+  const tokens = single && stream.line ? stream.line : blocks.parse(tail, env);
+  if (tokens === stream.line) tokens[1].content = tail;
+  stream.line = single && tokens.length === 3 && tokens[0].type === 'paragraph_open' ? tokens : undefined;
+  if (prefix && env.references) {
+    // A late definition may resolve any earlier link or image.
+    stream.prefix = undefined;
+    return streamTree(source, context, stream);
+  }
   const references = env.references ? JSON.stringify(env.references) : undefined;
   const { entries } = stream;
   if (stream.references !== references) {
     entries.length = 0;
     stream.references = references;
   }
-  let index = 0;
+  const count = prefix?.nodes.length ?? 0;
+  let index = count;
   const tree = tokenTree(tokens, context, '', (token, path) => {
-    const entry = entries[index];
-    if (entry?.source === token.content) {
-      index++;
-      return entry.nodes;
-    }
-    const sourceText = streamContent(token.content);
-    const children = markdown.parseInline(sourceText, env)[0].children || [];
-    const nodes = tokenTree(children, context, path);
-    entries[index++] = { source: sourceText, nodes };
-    return nodes;
-  });
+    const entry = streamInline(token.content, env, context, path, entries[index]);
+    entries[index++] = entry;
+    return entry.nodes;
+  }, count * 3);
   entries.length = index;
-  return tree;
+  const result = prefix ? prefix.nodes.concat(tree) : tree;
+  // Only promote exact, blank-line-terminated top-level paragraphs. Each is
+  // three markdown-it tokens, so later code and table keys keep their offsets.
+  let end = prefix?.source.length ?? 0, closed = count;
+  for (let i = 0; !references && tokens[i]?.type === 'paragraph_open'; i += 3) {
+    const paragraph = tokens[i + 1].content + '\n\n';
+    if (!source.startsWith(paragraph, end)) break;
+    end += paragraph.length;
+    closed++;
+  }
+  if (closed > count) stream.prefix = { source: source.slice(0, end), nodes: result.slice(0, closed) };
+  return result;
 }
 
 /**

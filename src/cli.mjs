@@ -329,7 +329,7 @@ function executeMain(argv, out, err, context) {
       EACCES: "没有权限读取目录，请确认当前账号有读取权限后重试。",
       EPERM: "无法访问目录，请检查读取权限或文件占用后重试。",
     };
-    if (cmd === "check" && e.syscall === "scandir" && directoryErrors[e.code])
+    if (cmd === "check" && (e.syscall === "scandir" || e.syscall === "opendir") && directoryErrors[e.code])
       err.write(`错误：${directoryErrors[e.code]}\n路径：${e.path || flags._[0] || "."}\n`);
     else err.write(`错误：${e.message}\n`);
     return 1;

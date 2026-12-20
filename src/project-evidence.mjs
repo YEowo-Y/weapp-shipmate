@@ -5,18 +5,19 @@ const PREFLIGHT_EVIDENCE_BYTES = 16 * 1024;
 const PROJECT_TOOL_BYTES = 2 * 1024 * 1024;
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
 
-function isSafeRelativeFile(file) {
+function isSafeRelativeFile(file, rootParts) {
   if (typeof file !== "string" || /[<>:"\\|?*`\p{Cc}\p{Bidi_Control}]/u.test(file)) return false;
   const parts = file.split("/");
-  return isScanPathEligible(parts) && !parts.some(part => /[. ]$/.test(part));
+  return rootParts.every((name, i) => parts[i] === name)
+    && isScanPathEligible(parts.slice(rootParts.length)) && !parts.some(part => /[. ]$/.test(part));
 }
 
-function projectFinding({ ruleId, evidence }) {
+function projectFinding({ ruleId, evidence }, rootParts) {
   const item = { ruleId, status: evidence.status, locations: [] };
   const available = [];
   const seen = new Set();
   for (const { file, line } of evidence.locations) {
-    if (!isSafeRelativeFile(file) || (line !== null && (!Number.isSafeInteger(line) || line < 1))) {
+    if (!isSafeRelativeFile(file, rootParts) || (line !== null && (!Number.isSafeInteger(line) || line < 1))) {
       item.status = "partial";
       continue;
     }
@@ -28,14 +29,14 @@ function projectFinding({ ruleId, evidence }) {
   return { item, available };
 }
 
-export function projectPreflightEvidence(report) {
+export function projectPreflightEvidence(report, rootParts = []) {
   const projection = { items: [], truncated: report.meta.evidence.truncated };
   // Reserve the longer boolean and charge for each JSON comma as items are appended.
   let remaining = PREFLIGHT_EVIDENCE_BYTES - jsonBytes({ items: [], truncated: false });
   const groups = [];
   let rounds = 0;
   for (const finding of report.items) {
-    const group = projectFinding(finding);
+    const group = projectFinding(finding, rootParts);
     const cost = jsonBytes(group.item) + Number(groups.length > 0);
     if (cost > remaining) {
       projection.truncated = true;

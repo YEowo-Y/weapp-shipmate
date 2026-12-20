@@ -9,7 +9,7 @@ import { readSendKey, SHORTCUTS_EVENT } from './settings/shortcuts-store';
 import { invoke } from '@tauri-apps/api/core';
 import type { Artifact } from './projects';
 
-export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact: Artifact) => void; onToolResults?: () => Promise<void>; onOpenSettings?: (anchor?: HTMLElement | null) => void; onOpenDataSettings?: (anchor?: HTMLElement | null) => void } = {}) {
+export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact: Artifact, trigger: HTMLElement) => boolean; onToolResults?: () => Promise<void>; onOpenSettings?: (anchor?: HTMLElement | null) => void; onOpenDataSettings?: (anchor?: HTMLElement | null) => void } = {}) {
   const node = <T extends HTMLElement>(selector: string) => document.querySelector(selector) as T;
   const status = node('#desktopConversationStatus');
   const storageStatus = node('#desktopSaveStatus');
@@ -24,6 +24,7 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
   const context = mountChatContext(contextNode, root.querySelector('.agent-composer__add') as HTMLButtonElement, () => sendButton.dataset.mode === 'stop', input);
   const agentTools = mountAgentTools(root, () => sendButton.dataset.mode === 'stop');
   let activeProjectId: string | null = null, selectionRevision = 0, disposed = false, resultsPending = false;
+  let reportRequest = 0;
   let models: ReturnType<typeof mountModelConnections> | undefined;
   function openSettings(anchor: HTMLElement) {
     if (disposed || sendButton.dataset.mode === 'stop') return;
@@ -48,8 +49,9 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
           });
         },
         onModelRequired: () => openSettings(input),
-        async onOpenArtifact(artifactId: string, expected: { runId: string; kind: Artifact['kind']; projectRevision: number; contextRevision: number }) {
-          const projectId = activeProjectId, revision = selectionRevision;
+        async onOpenArtifact(artifactId: string, expected: { runId: string; kind: Artifact['kind']; projectRevision: number; contextRevision: number }, trigger: HTMLElement) {
+          const projectId = activeProjectId, revision = selectionRevision, request = ++reportRequest;
+          const current = () => !disposed && revision === selectionRevision && request === reportRequest;
           if (disposed) return;
           if (!projectId) {
             status.textContent = '此会话尚未关联项目，无法核验本机报告。请在项目管理中关联对应项目后重试；会话备份不包含完整成果，可在原设备导出报告或在本机重新检查。';
@@ -58,12 +60,15 @@ export async function mountDesktopSessions(options: { onOpenArtifact?: (artifact
           status.textContent = '正在查找并核验本机报告…';
           try {
             const artifact = await invoke<Artifact>('project_artifact', { artifactId, localProjectId: projectId });
-            if (disposed || revision !== selectionRevision) return;
+            if (!current()) return;
             if (!expected || artifact.provenance === 'imported' || artifact.projectId !== projectId || artifact.id !== artifactId || artifact.runId !== expected.runId || artifact.kind !== expected.kind || artifact.projectRevision !== expected.projectRevision || artifact.contextRevision !== expected.contextRevision) throw Error('报告关联不匹配或属于外部导入历史。');
             if (!options.onOpenArtifact) throw Error('报告阅读器不可用。');
-            options.onOpenArtifact(artifact);
+            if (!options.onOpenArtifact(artifact, trigger)) {
+              status.textContent = '已核验本机报告关联，当前无法打开。请结束当前操作后重试。';
+              return;
+            }
             status.textContent = '已核验并打开本机报告；此核验仅针对本机成果关联，不验证导入的历史摘要或模型说明。';
-          } catch { if (!disposed && revision === selectionRevision) status.textContent = '无法核验或打开此本机报告。请确认本机保留了对应项目和成功运行记录，或在原设备导出报告、在本机重新检查。会话备份不会恢复完整成果。'; }
+          } catch { if (current()) status.textContent = '无法核验或打开此本机报告。请确认本机保留了对应项目和成功运行记录，或在原设备导出报告、在本机重新检查。会话备份不会恢复完整成果。'; }
         },
       },
       onSessionOpen(session) {

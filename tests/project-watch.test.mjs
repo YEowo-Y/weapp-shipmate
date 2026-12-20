@@ -63,8 +63,58 @@ test('event validation handles missing filenames, deleted files, traversal and j
   for (const name of ['../outside.js', 'src/../../outside.js', 'C:\\outside.js', '/outside.js', 'dist/a.js', 'dist', 'src/.env', 'src/a.js:alternate']) assert.equal(relevantWatchEvent(root, name), false, name);
   const outside = join(base, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'a.js'), 'outside');
   symlinkSync(outside, join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(relevantWatchEvent(root, 'linked', 'rename', ['linked', 'weapp']), true);
+  assert.equal(relevantWatchEvent(root, 'linked', 'rename', ['linked']), true);
+  assert.equal(relevantWatchEvent(root, 'linked/a.js', 'rename', ['linked']), false);
   assert.equal(relevantWatchEvent(root, 'linked/a.js'), false);
   assert.equal(relevantWatchEvent(root, 'linked/deleted.js'), false);
+});
+
+test('watcher follows the selected root and picks up configuration changes without broadening dist', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root } = fixture(t);
+  for (const path of ['dist/weapp', 'dist/demo', 'src']) {
+    mkdirSync(join(root, path), { recursive: true });
+    writeFileSync(join(root, path, 'app.js'), 'wx.getLocation()');
+  }
+  const config = join(root, 'project.config.json');
+  writeFileSync(config, '{"miniprogramRoot":"dist/weapp/"}');
+  const state = fakeWatch(t, root);
+  const changed = (name, expected) => {
+    const count = state.messages.length;
+    state.event('change', name);
+    t.mock.timers.tick(500);
+    assert.equal(state.messages.length - count, Number(expected), name);
+    assert.equal(state.messages.at(-1).type, state.messages.length === 1 ? 'ready' : 'changed');
+  };
+  changed('dist/demo/app.js', false);
+  changed('src/app.js', false);
+  changed('dist/weapp/app.js', true);
+  changed('dist/weapp/secret-key.js', false);
+  writeFileSync(config, '{"miniprogramRoot":"src"}');
+  changed('project.config.json', true);
+  changed('dist/weapp/app.js', false);
+  changed('src/app.js', true);
+});
+
+test('partial config writes suspend unrelated changes and settle on the final root', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { root } = fixture(t);
+  const config = join(root, 'project.config.json');
+  mkdirSync(join(root, 'dist'));
+  writeFileSync(join(root, 'dist/app.js'), '');
+  writeFileSync(join(root, 'demo.js'), '');
+  writeFileSync(config, '{');
+  const state = fakeWatch(t, root);
+  state.event('change', 'demo.js');
+  t.mock.timers.tick(500);
+  assert.deepEqual(state.messages, [{ type: 'ready' }]);
+  state.event('change', 'project.config.json');
+  writeFileSync(config, '{"miniprogramRoot":"dist"}');
+  t.mock.timers.tick(500);
+  state.event('change', 'dist/app.js');
+  t.mock.timers.tick(500);
+  assert.deepEqual(state.messages.map(item => item.type), ['ready', 'changed', 'changed']);
 });
 
 test('flood coalescing uses one dirty flag, quiet flush and hard maximum', (t) => {

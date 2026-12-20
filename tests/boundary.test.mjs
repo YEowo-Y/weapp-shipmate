@@ -9,8 +9,88 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanProject, MAX_FILE_BYTES } from "../src/scanner.mjs";
 import { runCheck } from "../src/check.mjs";
+import { runCLI } from "../src/cli.mjs";
 
 const mktmp = () => mkdtempSync(join(tmpdir(), "ws-boundary-"));
+
+test("miniprogramRoot isolates the selected app and preserves workspace evidence paths", t => {
+  const dir = mktmp();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const conf = join(dir, "project.config.json");
+  const observed = [];
+  const original = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (typeof file === "string" && file.startsWith(dir)) observed.push(file);
+    return original(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    mkdirSync(join(dir, "demo"));
+    writeFileSync(join(dir, "demo/app.json"), '{"requiredPrivateInfos":["getLocation"]}');
+    writeFileSync(join(dir, "demo/index.js"), "wx.chooseMedia()");
+    for (const app of ["mini", "dist/mp-weixin", "unpackage/dist/build/mp-weixin"]) {
+      mkdirSync(join(dir, app), { recursive: true });
+      writeFileSync(conf, JSON.stringify({ miniprogramRoot: "./" + app + "/" }));
+      writeFileSync(join(dir, app, "app.json"), "{}");
+      writeFileSync(join(dir, app, "index.js"), "wx.getLocation()");
+      writeFileSync(join(dir, app, "secret-ignore.js"), "wx.request()");
+      observed.length = 0;
+      const report = runCheck(dir, { evidence: true });
+      const scan = report.meta.scan;
+      assert.deepEqual(observed.sort(), [conf, join(dir, app, "app.json"), join(dir, app, "index.js")].sort());
+      assert.equal(scan.scope.root, dir);
+      assert.equal(scan.scope.complete, true);
+      assert.deepEqual(scan.apis, ["wx.getLocation"]);
+      assert.ok(report.items.some(item => item.ruleId === "consistency.requiredPrivateInfos"));
+      assert.equal(report.items.find(item => item.ruleId === "privacy.getLocation").evidence.locations[0].file, app + "/index.js");
+      assert.ok(report.notes.some(note => note.includes(app)));
+    }
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("invalid, missing and linked launch roots stay incomplete without scanning a sibling", t => {
+  const dir = mktmp(), outside = mktmp();
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
+  const conf = join(dir, "project.config.json");
+  writeFileSync(join(dir, "index.js"), "wx.getLocation()");
+  writeFileSync(join(outside, "index.js"), "wx.getLocation()");
+  mkdirSync(join(dir, "dist"));
+  symlinkSync(outside, join(dir, "dist/link"), "junction");
+  for (const root of [null, 42, "../other", "dist/../other", outside, "/abs", "C:folder", "dist//inner",
+    "missing", "index.js", "dist/link", "dist/link/inner", "node_modules/sdk", ".git", ".env", "secret-src"]) {
+    writeFileSync(conf, JSON.stringify({ miniprogramRoot: root }));
+    const scan = scanProject(dir);
+    assert.equal(scan.scope.complete, false, String(root));
+    assert.deepEqual(scan.apis, []);
+    assert.equal(scan.configErrors[0].file, "project.config.json");
+    assert.match(scan.configErrors[0].reason, /miniprogramRoot/);
+    if (String(root).startsWith("dist/link")) assert.equal(scan.skippedLinks, 1);
+  }
+  writeFileSync(conf, '{"miniprogramRoot":');
+  assert.equal(scanProject(dir).scope.complete, false);
+  writeFileSync(conf, " ".repeat(MAX_FILE_BYTES + 1));
+  assert.equal(scanProject(dir).skippedLargeFiles, 1);
+  rmSync(conf);
+  symlinkSync(outside, conf, "junction");
+  assert.equal(scanProject(dir).skippedLinks, 1);
+});
+
+test("unresolved app roots do not lend each other declarations or claim a complete scan", t => {
+  const dir = mktmp();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const app of ["first", "second"]) mkdirSync(join(dir, app));
+  writeFileSync(join(dir, "first/app.json"), "{}");
+  writeFileSync(join(dir, "first/index.js"), "wx.getLocation()");
+  writeFileSync(join(dir, "second/app.json"), '{"requiredPrivateInfos":["getLocation"]}');
+  const report = runCheck(dir);
+  assert.equal(report.meta.scan.scope.complete, false);
+  assert.ok(report.notes.some(note => note.includes("多个")));
+  writeFileSync(join(dir, "project.config.json"), '{"miniprogramRoot":"first"}');
+  assert.equal(scanProject(dir, { maxEntries: 2 }).truncated, true);
+  assert.equal(scanProject(dir, { maxEntries: 4 }).scope.complete, true);
+  rmSync(join(dir, "first/app.json"));
+  assert.equal(scanProject(dir).scope.complete, false);
+});
 
 test("B1: junction/符号链接自环不再膨胀 filesScanned（FX-12，此前 2 文件项目实测膨胀到 64）", () => {
   const dir = mktmp();
@@ -111,6 +191,41 @@ test("B5: 文件名里的反引号在 secretHints 路径中被净化（防 markd
 
 test("B3 边界: 顶层目录不存在仍显性抛错——e2e 的 exit-1 契约不被子目录容错破坏", () => {
   assert.throws(() => scanProject(join(tmpdir(), "ws-no-such-dir-xyz")), /ENOENT/);
+});
+
+test("configuration lookup cannot hide a top-level permission failure", async t => {
+  const dir = mktmp();
+  const blocked = join(dir, "project.config.json");
+  const mocks = ["lstatSync", "opendirSync", "readdirSync"].map(name => {
+    const original = fs[name];
+    return t.mock.method(fs, name, (path, ...args) => {
+      if (path === blocked || (name !== "lstatSync" && path === dir))
+        throw Object.assign(new Error("Fixture directory is unreadable"), {
+          code: "EACCES", syscall: name === "opendirSync" ? "opendir" : name === "readdirSync" ? "scandir" : "lstat",
+        });
+      return original(path, ...args);
+    });
+  });
+  try {
+    syncBuiltinESMExports();
+    let output = "", error = "";
+    const status = await runCLI(["node", "cli", "check", dir, "--json"],
+      { write(text) { output += text; } }, { write(text) { error += text; } });
+    assert.equal(status, 1);
+    assert.equal(output, "");
+    assert.match(error, /没有权限读取目录/);
+    assert.ok(error.includes(dir));
+    assert.doesNotMatch(error, /EACCES|Fixture directory/);
+    for (const mock of mocks.slice(1)) mock.mock.restore();
+    syncBuiltinESMExports();
+    const scan = scanProject(dir);
+    assert.equal(scan.readErrors, 1);
+    assert.equal(scan.configErrors[0].file, "project.config.json");
+  } finally {
+    for (const mock of mocks) mock.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // 阶段3复核 MINOR：拒权子目录只跳不崩是 B3 本意，但"跳过"必须计数并出注记——

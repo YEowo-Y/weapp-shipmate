@@ -127,6 +127,54 @@ test('streaming reuses unchanged inlines for one frame and invalidates them arou
   assert.equal(stream.references, undefined);
 });
 
+test('streaming reuses closed paragraphs and balanced runs of one long paragraph', t => {
+  const counters = { parse: 0, parseInline: 0 };
+  for (const name of Object.keys(counters)) {
+    const original = MarkdownIt.prototype[name];
+    t.mock.method(MarkdownIt.prototype, name, function (value, env) {
+      counters[name] += value.length;
+      return original.call(this, value, env);
+    });
+  }
+  for (const ending of ['\n\n', '。。']) {
+    const chunk = '测试报告：请核对 **定位** 及 [依据](https://example.org/) 的状态。'.padEnd(62, '。') + ending;
+    const node = host(), stream = { entries: [] };
+    counters.parse = counters.parseInline = 0;
+    for (let n = 1; n <= 64; n++) renderMessageText(node, chunk.repeat(n), { stream });
+    const source = chunk.repeat(64);
+    assert.ok(counters.parse <= 2 * source.length, JSON.stringify(counters));
+    assert.ok(counters.parseInline <= 2 * source.length, JSON.stringify(counters));
+    const fresh = host();
+    renderMessageText(fresh, source);
+    assert.equal(node.textContent, fresh.textContent);
+    assert.deepEqual(descendants(node).map(item => [item.tag, item.attributes]), descendants(fresh).map(item => [item.tag, item.attributes]));
+  }
+});
+
+test('stable stream boundaries match a fresh parse across appends, edits and reference changes', () => {
+  const node = host(), stream = { entries: [] };
+  const snapshot = item => ({ tag: item.tag, attrs: item.attributes, text: item.textContent, children: item.children.map(snapshot) });
+  const start = '结果 **成功** [依据](https://example.org/) 后续';
+  const lead = start + '\n\n待定 [参考][ref]\n\n';
+  for (const sample of [
+    start + '\u00a0\u3000  \t文字',
+    start + '*未完 **强调** 内容继续*、下一段\n---\n\n重写',
+    start + '[未闭合 **强调** 后续](https://example.org/2)后续',
+    start + ' &amp; `代码` <https://example.org/> ![图](pic) \u0000',
+    lead + '|甲|乙|\n|---|---|\n|1|2|\n\n~~~js\n\n代码\n~~~',
+    lead + '> - **列表**\n>\n>   继续\n\n[ref]: https://example.org/',
+    lead + '[ref]: javascript:alert(1)',
+    '变更\n\n[参考][ref]\n\n[ref]: https://example.org/again',
+  ]) {
+    for (let i = 1; i <= sample.length; i++) {
+      const source = sample.slice(0, i), fresh = host();
+      renderMessageText(node, source, { stream });
+      renderMessageText(fresh, source);
+      assert.deepEqual(snapshot(node), snapshot(fresh), source);
+    }
+  }
+});
+
 test('backwards selection in a stable prefix survives growth and a Markdown suffix becoming a link or emphasis', t => {
   const { JSDOM } = requireDesktop('jsdom');
   const { window } = new JSDOM('<main></main>');

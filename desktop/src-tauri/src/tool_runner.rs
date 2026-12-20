@@ -9,8 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "project_worker.rs"]
+mod project_worker;
+
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Machine-readable termination, separate from localized user-facing diagnostics.
 #[derive(Clone, Debug)]
@@ -78,6 +81,7 @@ pub struct ToolRunner(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     active: Mutex<Option<Active>>,
+    idle: Mutex<Option<project_worker::Idle>>,
     closed: AtomicBool,
     next_token: AtomicU64,
 }
@@ -304,6 +308,9 @@ impl ToolRunner {
         } else {
             self.0.closed.store(true, Ordering::Release);
         }
+        if let Ok(mut idle) = self.0.idle.lock() {
+            idle.take();
+        }
     }
     #[cfg(test)]
     pub fn reserve(&self, id: &str) -> crate::error::DesktopResult<()> {
@@ -429,6 +436,9 @@ impl ToolRunner {
             }
             if active.cancelled {
                 return Err(ToolFailure::Canceled);
+            }
+            if let Ok(mut idle) = self.0.idle.lock() {
+                idle.take();
             }
             let child = command
                 .stdin(Stdio::null())

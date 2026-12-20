@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createPreviewDocument } from './helpers/preview-dom.mjs';
 import assert from 'node:assert/strict';
 import { getReviewPresentation, getToolPresentation, getToolOutputPresentation, getRunPresentation, getRunAnnouncement, formatTraceLabel } from '../desktop/design-previews/components/presentation.js';
 import { createDemoResult } from '../desktop/design-previews/demo-result.js';
@@ -74,6 +75,24 @@ test('missing and malformed tool results are unavailable without exposing their 
   assert.equal(getToolOutputPresentation('fail').kind, 'error');
   assert.equal(getToolOutputPresentation('fail', { error: { message: {}, code: {} } }).code, undefined);
   assert.throws(() => getToolOutputPresentation('__proto__'), /Unknown/);
+});
+
+test('project summaries distinguish blocker rules from execution success and expose the report before long lists', () => {
+  const tool = { kind: 'project', toolCallId: 'one', state: 'success', label: '检查项目' };
+  const item = { ruleId: 'privacy.location', title: '位置声明', severity: 'blocker', sourceUrl: '' };
+  const result = { schemaVersion: 1, kind: 'check', runId: 'r', artifactId: 'a', title: '检查报告', summary: '请核对',
+    itemCount: 12, items: [item], truncated: true, scopeComplete: false, projectRevision: 1, contextRevision: 0 };
+  const render = context => createToolCard(createPreviewDocument(), tool, context);
+  const card = render({ result });
+  assert.match(card.children[0].textContent, /摘要 1\/12 项.*摘要中含 1 条阻断规则.*扫描范围不完整.*成功/);
+  const children = card.children[1].children;
+  const open = children.findIndex(node => node.dataset.action === 'open-artifact');
+  assert.ok(open >= 0 && open < children.findIndex(node => node.tag === 'ul'));
+  for (const context of [{ result, provenance: 'imported' }, { result: { ...result, truncated: false } },
+    { result: { ...result, kind: 'guide', scopeComplete: null } },
+    { result: { ...result, items: [{ ...item, severity: 'info' }] } }]) {
+    assert.doesNotMatch(render(context).children[0].textContent, /条阻断规则/);
+  }
 });
 
 test('tool result and error markup is rendered as text, with no retry action in the disclosure', () => {

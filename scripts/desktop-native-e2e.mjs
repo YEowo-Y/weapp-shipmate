@@ -788,9 +788,12 @@ async function checkAgentFlows() {
       toolState: 'success', phase: 'success', settle: 'completed', label: '成功', visible: true,
     });
     await click('[data-component^="project-tool-"] > summary'); await click('[data-action="open-artifact"]');
-    await until(() => inspect('return document.querySelector("#desktop-tools").open'),'local artifact opens');
-    const originalRendered = await text('#report');
-    assert.ok(originalRendered.length>50); await screenshot('p5-local-artifact'); await click('#desktop-tools-close');
+    const reading = () => inspect('return document.querySelector("#desktop-report-reader").open && !document.querySelector("#desktop-tools").open');
+    const returned = () => inspect('return !document.querySelector("#desktop-report-reader").open && document.activeElement === document.querySelector("[data-action=open-artifact]")');
+    await until(reading, 'local artifact opens directly in the saved report reader');
+    const originalRendered = await text('#report-reader-original .report-markdown');
+    assert.ok(originalRendered.length > 50); await screenshot('p5-local-artifact'); await press('\uE00C');
+    await until(returned, 'Escape returns focus to the Agent tool that opened the report');
     assert.ok(await inspect('const n=document.querySelector("#desktopConversationStatus");return n.dataset.state==="complete" && n.dataset.announcement==="action" && getComputedStyle(n).clipPath==="none" && n.getBoundingClientRect().height>10'), 'artifact feedback stays visible after a completed run');
     await screenshot('trust-local-action-feedback');
     const { DatabaseSync } = await import('node:sqlite');
@@ -812,13 +815,16 @@ async function checkAgentFlows() {
       const recent = await snapshot();
       assert.equal(recent.runs.some(item => item.id === original.runId), false);
       assert.equal(recent.artifacts.some(item => item.id === original.id), false);
+      const scrollBefore = await inspect('return document.querySelector("#desktopScroll").scrollTop');
       await click('[data-action="open-artifact"]');
-      await until(() => inspect('return document.querySelector("#desktop-tools").open'), 'old conversation opens a report beyond the snapshot window');
+      await until(reading, 'old conversation opens a report beyond the snapshot window');
       const verified = await projectInvoke('project_artifact', { artifactId: original.id, localProjectId: projectId });
       assert.equal(verified.runId, original.runId);
-      assert.equal(await text('#report'), originalRendered);
+      assert.equal(await text('#report-reader-original .report-markdown'), originalRendered);
       await screenshot('p5-older-conversation-report');
-      await click('#desktop-tools-close');
+      await click('#report-reader-dismiss');
+      await until(returned, 'closing the reader restores the old conversation action');
+      assert.ok(Math.abs(await inspect('return document.querySelector("#desktopScroll").scrollTop') - scrollBefore) <= 1);
     } finally {
       for (const id of inserted) {
         db.prepare('DELETE FROM artifacts WHERE id=? AND project_id=?').run(id, projectId);
@@ -866,8 +872,10 @@ async function checkAgentFlows() {
       assert.deepEqual(artifactIds(await snapshot()), artifactIds(before));
       const { state, phase, settle, label, visible } = await latestTool();
       assert.deepEqual({ state, phase, settle, label, visible }, {
-        state: 'canceled', phase: 'error', settle: 'canceled', label: '已停止', visible: true,
+        state: 'canceled', phase: 'error', settle: 'canceled', label: '未收到结果', visible: true,
       });
+      // The UI reports receipt only. Verify termination separately via PID and run state above.
+      assert.match(await text('#desktopMessages'), /已停止接收，后台取消未确认/u);
     } finally { await writeFile(cli,original); }
   });
   await checked('Agent provider error is recoverable by explicit retry without repeating prior tools', async () => {
