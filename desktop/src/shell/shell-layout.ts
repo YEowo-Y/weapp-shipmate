@@ -418,6 +418,8 @@ export function mountShellLayout(options: ShellLayoutOptions = {}) {
       setMenuOpen(false, false, true);
       return;
     }
+    // Let the row menu handle Escape and return focus inside the drawer.
+    if (activeDrawer === 'sidebar' && sidebar.querySelector('[data-action="session-actions"][aria-expanded="true"]')) return;
     if (activeDrawer !== null) {
       ke.preventDefault();
       closeDrawer(true);
