@@ -432,31 +432,65 @@
 /* Keyboard focus rings on a faded scroller must stay fully visible. */
 .desktop-app [data-scroll-fade]:focus-visible { -webkit-mask-image: none; mask-image: none; }
 
-/* 8b. One run indicator above the model's text and tool parts. */
+/*!
+ * Trace and ToolRow, shadcn/ui. Text mask and gradient, assistant-ui tw-shimmer.
+ * Adaptations and upstream revisions are documented in docs/29-agent-execution.md.
+ * MIT License
+ *
+ * Copyright (c) 2023 shadcn
+ * Copyright (c) 2026 AgentbaseAI Inc.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/* 8b. The native summary is both the TraceLine and its keyboard trigger. */
 .desktop-app [data-component="message"]:is(.msg--working, .msg--streaming) [data-component="run-trace"] { display: block; }
 .desktop-app [data-component="message"]:has([data-component="run-trace"][data-live="true"]) .message-progress { display: none; }
 .desktop-app [data-component="run-trace"] {
-  interpolate-size: allow-keywords;
-  width: fit-content; min-width: min(300px, 100%); max-width: 100%;
-  margin: var(--ds-space-2) 0 0;
-  border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-lg);
-  background: var(--ds-sunken); color: var(--ds-ink-3);
-  transition: border-color var(--ds-dur-state) var(--ds-ease-standard);
+  interpolate-size: allow-keywords; min-width: 0;
+  margin: var(--ds-space-1) 0 0 calc(-1 * var(--ds-space-2));
+  color: var(--ds-ink-3);
 }
-.desktop-app [data-component="run-trace"]:not([open]) {
-  min-width: 0; background: transparent; border-color: transparent;
+.desktop-app [data-slot="trace-line"] {
+  display: flex; align-items: center; gap: var(--ds-space-2);
+  width: fit-content; min-width: 0; max-width: 100%;
+  min-height: var(--ds-control-sm); padding: var(--ds-space-1) var(--ds-space-2);
+  color: var(--ds-ink-2); border-radius: var(--ds-radius-md); line-height: 1.55;
 }
-.desktop-app [data-component="run-trace"]:hover { border-color: var(--ds-hairline-strong); }
-.desktop-app [data-component="run-trace"] > summary {
-  display: flex; align-items: center; gap: var(--ds-space-2); width: 100%;
-  min-height: var(--ds-control-sm); padding: var(--ds-space-1) var(--ds-space-2); border-radius: inherit;
+.desktop-app [data-slot="trace-line"]:hover { background: var(--ds-hover); color: var(--ds-ink-1); }
+.desktop-app [data-component] > [data-slot="trace-line"]:focus-visible { outline-offset: -2px; }
+.desktop-app [data-slot="trace-line"][data-status="running"] { color: var(--ds-ink-1); }
+.desktop-app [data-slot="trace-line"][data-status="error"] { color: var(--ds-danger); }
+.desktop-app [data-slot="trace-line"] [data-slot="trace-title"] {
+  min-width: 0; overflow-wrap: anywhere; color: inherit;
+  font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
 }
-.desktop-app [data-component="run-trace"][data-live="true"] {
-  background: transparent; border-color: transparent; margin-top: var(--ds-space-1);
+.desktop-app [data-slot="trace-line"] [data-slot="trace-description"] {
+  min-width: 0; font-size: var(--ds-text-caption); font-weight: var(--ds-weight-regular);
+  color: var(--ds-ink-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-wrap: balance;
 }
-.desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) > summary { cursor: default; padding-inline: 0; }
-.desktop-app [data-component="run-trace"][data-progress] { min-width: 0; }
-.desktop-app [data-component="run-trace"]:has(+ .msg__parts) { margin-top: var(--ds-space-1); }
+.desktop-app [data-slot="trace-line"] [data-slot="trace-icon"] {
+  flex: none; width: var(--ds-icon-md); height: var(--ds-icon-md); color: inherit;
+}
+@media (pointer: coarse) {
+  .desktop-app [data-slot="trace-line"] { min-height: var(--ds-control-touch); }
+}
+.desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) > summary { cursor: default; background: transparent; }
 .desktop-app .run-trace + .msg__parts:not(:empty) { margin-top: var(--ds-space-2); }
 /* An out-of-flow caret marks the last prose line even when the header
    has scrolled away. It adds no selectable characters or wrapping width. */
@@ -470,19 +504,10 @@
   height: 1em; margin-block-start: calc((1lh - 1em) / 2); margin-inline-start: 2px;
   border-inline-start: 2px solid currentColor;
 }
-.desktop-app [data-component="run-trace"] { margin-inline-start: calc(-1 * var(--ds-space-2)); }
-.desktop-app .run-trace[data-component="run-trace"] > summary:focus-visible { outline-offset: -2px; }
-.desktop-app [data-progress] > summary:hover { background: var(--ds-sunken); }
 .desktop-app [data-progress]:not([open]) .run-trace__label,
 .desktop-app [data-progress][open] .run-trace__phase { display: none; }
-.desktop-app [data-component="run-trace"][data-live="true"] .run-trace__body { border: 0; padding-block: 0; }
-.desktop-app .run-trace__label, .desktop-app .run-trace__phase {
-  min-width: 0; overflow-wrap: anywhere; color: var(--ds-ink-2); font-variant-numeric: tabular-nums;
-  font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
-}
 .desktop-app .run-trace__tools {
-  min-width: 0; padding-inline-start: var(--ds-space-2); border-inline-start: 1px solid var(--ds-hairline-strong);
-  font-size: var(--ds-text-caption); color: var(--ds-ink-2); overflow-wrap: anywhere; text-wrap: balance;
+  padding-inline-start: var(--ds-space-2); border-inline-start: 1px solid var(--ds-hairline-strong);
 }
 @media (max-width: 480px) {
   .desktop-app [data-component="run-trace"] > summary {
@@ -491,15 +516,10 @@
   .desktop-app .run-trace__tools { grid-area: 2 / 2; padding: 0; border: 0; }
   .desktop-app .run-trace__chevron { grid-area: 1 / 3; }
 }
-.desktop-app .run-trace__tools[data-tone="danger"],
+.desktop-app [data-slot="trace-line"] [data-tone="danger"],
 .desktop-app .run-trace__step[data-phase="error"] { color: var(--ds-danger); }
 .desktop-app [data-component="run-trace"][data-live="true"]:not([data-progress]) .run-trace__chevron { visibility: hidden; }
-.desktop-app :is(.run-trace__indicator, .tool-details__icon) {
-  width: var(--ds-icon-md); height: var(--ds-icon-md); color: var(--ds-ink-2);
-}
-.desktop-app [data-tone="success"] > summary .run-trace__indicator { color: var(--ds-success); }
-.desktop-app [data-tone="danger"] > summary .run-trace__indicator { color: var(--ds-danger); }
-.desktop-app .run-trace__body { padding: var(--ds-space-2) var(--ds-space-2) var(--ds-space-3); border-top: 1px solid var(--ds-hairline); }
+.desktop-app .run-trace__body { padding: var(--ds-space-1) var(--ds-space-2) var(--ds-space-2); }
 .desktop-app .run-trace__steps { margin: 0; padding-inline-start: var(--ds-space-6); list-style: none; }
 .desktop-app .run-trace__step {
   position: relative; color: var(--ds-ink-2);
@@ -526,23 +546,60 @@
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .desktop-app[data-motion="system"] :is(.run-trace__chevron, .tool-details__chevron) { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
   .desktop-app[data-motion="system"] [data-live="true"]:not([data-progress="writing"]) .run-trace__indicator { animation: ds-live-turn .9s linear infinite; }
-  /* Like assistant-ui's tw-shimmer, move the band, not the text background.
-     A single label remains legible without a mask. Let new prose take over on first ink. */
+  /* tw-shimmer's text mask and moving overlay. One pass, stopped on first ink. */
   @supports (-webkit-mask-clip: text) {
     .desktop-app[data-motion="system"] :is([data-progress="waiting"], [data-progress="tool"]) .run-trace__phase {
       position: relative; overflow: hidden; color: var(--ds-ink-3);
+      background: linear-gradient(transparent, transparent);
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: currentColor;
       -webkit-mask-image: linear-gradient(black, black); -webkit-mask-clip: text;
     }
     .desktop-app[data-motion="system"] :is([data-progress="waiting"], [data-progress="tool"]) .run-trace__phase::after {
-      content: ""; position: absolute; inset: 0; pointer-events: none;
-      background: linear-gradient(105deg, transparent 8%, var(--ds-ink-1) 42% 58%, transparent 92%);
-      transform: translateX(-100%); animation: ds-agent-sweep 1.6s ease-in-out;
+      --_overlay: var(--ds-ink-1); --_spread: 100%; --shimmer-angle: 15deg;
+      --_gradient-width: 100%; --_travel: 200%;
+      content: ""; position: absolute; inset-block: 0; left: -100%; width: 100%; pointer-events: none;
+      background: linear-gradient(
+          calc(90deg + var(--shimmer-angle)),
+          transparent calc(50% - var(--_spread) * 0.5),
+          color-mix(in oklch, var(--_overlay), transparent 96%)
+            calc(50% - var(--_spread) * 0.44),
+          color-mix(in oklch, var(--_overlay), transparent 83%)
+            calc(50% - var(--_spread) * 0.37),
+          color-mix(in oklch, var(--_overlay), transparent 67%)
+            calc(50% - var(--_spread) * 0.31),
+          color-mix(in oklch, var(--_overlay), transparent 50%)
+            calc(50% - var(--_spread) * 0.25),
+          color-mix(in oklch, var(--_overlay), transparent 33%)
+            calc(50% - var(--_spread) * 0.19),
+          color-mix(in oklch, var(--_overlay), transparent 17%)
+            calc(50% - var(--_spread) * 0.12),
+          color-mix(in oklch, var(--_overlay), transparent 4%)
+            calc(50% - var(--_spread) * 0.06),
+          var(--_overlay) 50%,
+          color-mix(in oklch, var(--_overlay), transparent 4%)
+            calc(50% + var(--_spread) * 0.06),
+          color-mix(in oklch, var(--_overlay), transparent 17%)
+            calc(50% + var(--_spread) * 0.12),
+          color-mix(in oklch, var(--_overlay), transparent 33%)
+            calc(50% + var(--_spread) * 0.19),
+          color-mix(in oklch, var(--_overlay), transparent 50%)
+            calc(50% + var(--_spread) * 0.25),
+          color-mix(in oklch, var(--_overlay), transparent 67%)
+            calc(50% + var(--_spread) * 0.31),
+          color-mix(in oklch, var(--_overlay), transparent 83%)
+            calc(50% + var(--_spread) * 0.37),
+          color-mix(in oklch, var(--_overlay), transparent 96%)
+            calc(50% + var(--_spread) * 0.44),
+          transparent calc(50% + var(--_spread) * 0.5)
+        )
+        0 0 / var(--_gradient-width) 100% no-repeat;
+      animation: ds-agent-sweep 1.6s ease-in-out;
     }
   }
   .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-arriving) { color: var(--ds-ink-3); }
   .desktop-app[data-motion="system"] .msg__text ::highlight(shipmate-settling) { color: var(--ds-ink-2); }
 }
-@keyframes ds-agent-sweep { to { transform: translateX(100%); } }
+@keyframes ds-agent-sweep { to { translate: var(--_travel) 0; } }
 @keyframes ds-live-turn { to { transform: rotate(1turn); } }
 /* Upstream animates grid-template-rows 0fr→1fr; native <details> uses ::details-content. */
 @supports selector(::details-content) {
@@ -553,23 +610,32 @@
   .desktop-app [data-component="run-trace"][open]::details-content { block-size: auto; }
 }
 
-/* 8c. Keep the execution rows quiet. Details and failures carry the extra emphasis. */
-.desktop-app .tool-details[data-tool-phase] {
-  margin: var(--ds-space-1) 0;
-  border: 1px solid transparent; border-radius: var(--ds-radius-md); background: transparent;
+/* 8c. Project steps use the same line as the run. Keep local demo cards separate. */
+.desktop-app .tool-details[data-component^="project-tool-"] {
+  margin: 0 0 0 calc(-1 * var(--ds-space-2)); border: 0; background: transparent;
+}
+.desktop-app .tool-details + .msg__text { margin-top: var(--ds-space-3); }
+.desktop-app .msg__text + .tool-details[data-tool-phase] { margin-top: var(--ds-space-2); }
+.desktop-app .tool-details[data-component="tool"] {
+  margin: var(--ds-space-1) 0; border: 1px solid transparent; border-radius: var(--ds-radius-md);
   transition: border-color var(--ds-dur-state) var(--ds-ease-standard);
 }
-.desktop-app .tool-details[data-component^="project-tool-"] { margin-inline-start: calc(-1 * var(--ds-space-2)); }
-.desktop-app .tool-details + .msg__text { margin-top: var(--ds-space-3); }
-.desktop-app .tool-details[data-tool-phase] > summary { min-height: var(--ds-control-md); padding: var(--ds-space-1) var(--ds-space-2); border-radius: var(--ds-radius-md); }
-.desktop-app .tool-details[data-tool-phase] > summary:hover { background: var(--ds-hover); }
-.desktop-app .tool-details[data-tool-phase] > summary:focus-visible { outline-offset: -3px; }
-.desktop-app .tool-details[data-tool-phase][open] > summary { background: var(--ds-hover); }
-.desktop-app .tool-details[data-tool-phase] .tool-details__title {
-  flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--ds-space-2);
-  color: var(--ds-ink-1); font-size: var(--ds-text-ui-strong); font-weight: var(--ds-weight-medium);
+.desktop-app .tool-details[data-component="tool"] > summary {
+  min-height: var(--ds-control-md); padding: var(--ds-space-1) var(--ds-space-2); border-radius: var(--ds-radius-md);
 }
-.desktop-app .tool-details[data-component^="project-tool-"] .tool-details__title { flex: 0 1 auto; }
+.desktop-app .tool-details[data-component="tool"] > summary:focus-visible { outline-offset: -3px; }
+.desktop-app .tool-details[data-component="tool"]:is([open], [data-tool-phase="running"]) > summary { background: var(--ds-hover); }
+.desktop-app .tool-details[data-component="tool"] .tool-details__title {
+  flex: 1; color: var(--ds-ink-1); font-size: var(--ds-text-ui-strong); font-weight: var(--ds-weight-medium);
+}
+.desktop-app .tool-details [data-slot="trace-title"] {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--ds-space-2);
+}
+.desktop-app .tool-details [data-slot="trace-description"] { max-width: 40%; padding: 0; }
+.desktop-app [data-status="running"] [data-slot="trace-description"] { color: var(--ds-ink-2); }
+.desktop-app .error-card:empty { display: none; }
+.desktop-app .error-card:has(> button:only-child) { margin: 0; border: 0; padding: 0 0 0 var(--ds-space-6); }
+.desktop-app .error-card > button:only-child { margin: 0; }
 .desktop-app .tool-details__title > span {
   max-width: 100%;
   font-size: var(--ds-text-caption); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums;
@@ -606,31 +672,31 @@
   padding: var(--ds-space-1) 0 var(--ds-space-1) var(--ds-space-4);
   border-left: 1px solid var(--ds-hairline-strong);
 }
+.desktop-app .tool-details [data-status="error"] + .tool-details__body { border-left-color: var(--ds-danger); }
+.desktop-app .tool-details [data-slot="trace-line"] + .tool-details__body .tool-output-message { margin: 0; }
 .desktop-app .tool-details .tool-identity { margin-block-end: var(--ds-space-2); }
 .desktop-app .tool-details .structured-result__copy small {
   font-family: var(--ds-font-mono); font-size: var(--ds-text-meta);
   overflow-wrap: anywhere; color: var(--ds-ink-3);
 }
-.desktop-app .tool-details[data-tool-phase] .component-status {
+.desktop-app .tool-details[data-component="tool"] .component-status {
   max-width: 40%; text-wrap: balance; text-align: center;
   padding: 1px var(--ds-space-2); border-radius: var(--ds-radius-pill);
   font-size: var(--ds-text-caption); font-weight: var(--ds-weight-medium);
 }
-.desktop-app .tool-details[data-tool-phase="running"] > summary { background: var(--ds-hover); }
 .desktop-app .tool-details[data-tool-phase="running"] > summary :is(.tool-details__title, .component-status) {
   animation: none; background-image: none; -webkit-text-fill-color: currentColor;
 }
-.desktop-app .tool-details[data-tool-phase="running"] .component-status { background: var(--ds-accent-soft); color: var(--ds-accent-hover); }
+.desktop-app .tool-details[data-component="tool"][data-tool-phase="running"] .component-status { background: var(--ds-accent-soft); color: var(--ds-accent-hover); }
 /* success */
-.desktop-app .tool-details[data-tool-phase="success"] .tool-details__icon { color: var(--ds-success); }
-.desktop-app .tool-details[data-tool-phase="success"] .component-status[data-tone="success"] { background: transparent; color: var(--ds-ink-3); }
-.desktop-app .tool-details[data-component^="project-tool-"][data-tool-phase="success"] .component-status { padding-inline: 0; font-weight: var(--ds-weight-regular); }
+.desktop-app .tool-details[data-component="tool"][data-tool-phase="success"] .tool-details__icon { color: var(--ds-success); }
+.desktop-app .tool-details[data-component="tool"][data-tool-phase="success"] .component-status[data-tone="success"] { background: transparent; color: var(--ds-ink-3); }
 /* error: failed is loud, a user stop is quiet */
-.desktop-app .tool-details[data-settle="failed"] { border-color: color-mix(in srgb, var(--ds-danger) 40%, var(--ds-hairline)); }
-.desktop-app .tool-details[data-settle="failed"] .tool-details__icon { color: var(--ds-danger); }
-.desktop-app .tool-details[data-settle="failed"] .component-status { background: var(--ds-danger-soft); color: var(--ds-danger); }
-.desktop-app .tool-details[data-settle="canceled"] { border-style: dashed; border-color: var(--ds-hairline-strong); }
-.desktop-app .tool-details[data-settle="canceled"] .component-status { background: var(--ds-sunken); color: var(--ds-ink-3); }
+.desktop-app .tool-details[data-component="tool"][data-settle="failed"] { border-color: color-mix(in srgb, var(--ds-danger) 40%, var(--ds-hairline)); }
+.desktop-app .tool-details[data-component="tool"][data-settle="failed"] .tool-details__icon { color: var(--ds-danger); }
+.desktop-app .tool-details[data-component="tool"][data-settle="failed"] .component-status { background: var(--ds-danger-soft); color: var(--ds-danger); }
+.desktop-app .tool-details[data-component="tool"][data-settle="canceled"] { border-style: dashed; border-color: var(--ds-hairline-strong); }
+.desktop-app .tool-details[data-component="tool"][data-settle="canceled"] .component-status { background: var(--ds-sunken); color: var(--ds-ink-3); }
 
 @media (prefers-reduced-motion: reduce) {
   .desktop-app [data-scroll-fade], .desktop-app [data-component="run-trace"], .desktop-app [data-component="run-trace"]::details-content,
