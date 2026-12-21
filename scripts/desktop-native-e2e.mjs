@@ -842,6 +842,14 @@ async function checkAgentFlows() {
     for(const output of outputs){assert.equal(output.schemaVersion,1);assert.ok(output.items.length<=20);assert.ok(output.artifactId);assert.ok(!JSON.stringify(output).includes(directory));assert.equal(Object.hasOwn(output,'markdown'),false);}
     assert.deepEqual(outputs.map(item=>item.kind),['guide','explain']);
     assert.equal((await snapshot()).artifacts.length,3); assert.equal(await toolsCount(),3);
+    const trace = '.run-trace:has(.agent-steps)';
+    const folded = () => inspect(`const trace = document.querySelector(arguments[0]);
+      return trace && !trace.open && !trace.querySelector('.agent-steps').checkVisibility()
+        && trace.nextElementSibling.innerText.includes('P5_TWO_TOOLS_COMPLETE');`, [trace]);
+    await until(folded, 'only the completed activity folds, leaving the answer visible');
+    await screenshot('p5-multiple-tool-summary');
+    await click(trace + ' > summary');
+    await until(() => inspect('return document.querySelector(".agent-steps").checkVisibility()'), 'both results expand');
     await assertToolLayout();
     await screenshot('p5-multiple-tool-results');
   });
@@ -1000,6 +1008,8 @@ process.exitCode = 1;
     assert.equal(await inspect('const d=document.querySelector("#desktop-agent-dialog"); return d.scrollWidth<=d.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth;'),true);
     await screenshot('p5-permissions-narrow'); await click('#desktop-agent-dismiss');
     await until(()=>inspect('return document.activeElement.id==="desktop-agent-tools"'),'P5 dialog returns focus'); await screenshot('p5-results-narrow');
+    const closedRun = '.run-trace:not([open]):has(.agent-steps)';
+    if (await inspect('return !!document.querySelector(arguments[0])', [closedRun])) await click(closedRun + ' > summary');
     await assertToolLayout();
     const firstTool = '[data-component^="project-tool-"][data-tool-state="success"]';
     if (!(await inspect('return document.querySelector(arguments[0]).open', [firstTool]))) await click(`${firstTool} > summary`);

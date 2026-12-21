@@ -2536,6 +2536,122 @@ test('project cards report bounded coverage and never offer malformed summaries 
   app.view.destroy();
 });
 
+test('a finished multi-tool run folds its original rows, keeping the answer and engaged readers visible', async () => {
+  for (const engagement of ['none', 'open', 'focus', 'trace', 'away']) {
+    let active, finish;
+    const clock = frameClock();
+    let resize;
+    const observed = new Set();
+    clock.documentView.ResizeObserver = class {
+      constructor(callback) { resize = callback; }
+      observe(node) { observed.add(node); }
+      unobserve(node) { observed.delete(node); }
+      disconnect() { observed.clear(); }
+    };
+    const app = harness(engagement === 'away' ? longConversation() : [], { documentView: clock.documentView, requireModel: true,
+      transport: args => { active = args; return new Promise(resolve => { finish = resolve; }); } });
+    app.view.setModelSelection({ providerId: 'openai', model: 'test', label: 'Test' });
+    app.view.submit({ input: '逐步核对' }); await flushLive();
+    const queue = () => app.list.querySelector('.agent-steps');
+    const trace = () => app.list.querySelector('.run-trace');
+    const first = () => app.list.querySelector('[data-component="project-tool-a"]');
+    for (const id of ['a', 'b']) {
+      const send = (type, extra) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: id, ...extra });
+      send('tool-input-start');
+      send('tool-input-available', { input: { kind: 'check', query: '' } });
+      if (id === 'b') {
+        const rows = queue().querySelectorAll('.tool-details');
+        assert.deepEqual(rows.map(row => row.dataset.toolPhase), ['success', 'running']);
+        assert.equal(rows[1].getAttribute('aria-current'), 'step');
+        assert.equal(rows[1].querySelector('summary').getAttribute('aria-busy'), 'true');
+        assert.ok(!trace().contains(queue()));
+      }
+      send('tool-output-available', { output: { schemaVersion: 1, kind: 'check', runId: id, artifactId: id,
+        title: '检查报告', summary: '核对范围', itemCount: 0, items: [], truncated: false,
+        scopeComplete: true, projectRevision: 1, contextRevision: 1 } });
+    }
+    const row = first();
+    if (engagement === 'open' || engagement === 'away') row.open = true;
+    if (engagement === 'focus') row.querySelector('summary').focus();
+    if (engagement === 'trace') trace().open = true;
+    const runningQueue = queue();
+    active.onDelta('核对'); active.onDelta('结束'); clock.draw();
+    assert.ok(queue() === runningQueue);
+    if (engagement === 'away') {
+      app.view.focusMessage('message-1');
+      assert.equal(first(), null);
+    }
+    finish(); await flushLive();
+    if (engagement === 'away') app.jumpButton.dispatch('click');
+    else assert.ok(first() === row);
+    assert.ok(trace().contains(queue()));
+    assert.equal(trace().open, engagement !== 'none', engagement);
+    assert.equal(trace().querySelectorAll('.tool-details').length, 2);
+    assert.equal(trace().parentElement.querySelector('.msg__parts').textContent, '核对结束');
+    assert.equal(queue().querySelectorAll('.tool-details')[1].getAttribute('aria-current'), null);
+    if (engagement === 'focus') assert.equal(row.ownerDocument.activeElement, row.querySelector('summary'));
+    if (engagement === 'none') {
+      app.scroll.scrollHeight = app.scroll.clientHeight = 500;
+      assert.equal(observed.has(app.list), false, 'streaming does not observe every list resize');
+      app.list.dispatch('click', { target: trace().querySelector('summary') });
+      assert.equal(app.jumpButton.hidden, true, 'no jump needed when the finished reply fits');
+      trace().open = true;
+      assert.ok(observed.has(app.list));
+      app.scroll.scrollHeight = 610;
+      resize([{ target: app.list }]);
+      assert.equal(app.jumpButton.hidden, false, 'expansion made the answer overflow');
+      assert.equal(observed.has(app.list), false);
+    }
+    if (engagement === 'open') {
+      const saved = app.view.getViewState();
+      const tool = saved.disclosures.find(item => item.component === 'project-tool-a');
+      saved.readingDetails = true;
+      saved.readingAnchor = { messageId: tool.messageId, component: tool.component };
+      // Before grouping, the closed trace and the open result were siblings.
+      saved.disclosures.find(item => item.component === 'run-trace').open = false;
+      app.view.replaceMessages(app.view.getMessages());
+      app.view.restoreViewState(saved);
+      assert.ok(trace().open && first().open, 'legacy reading anchor remains visible');
+    }
+    if (engagement === 'away') {
+      assert.equal(first().open, true);
+      trace().open = false;
+      app.view.focusMessage('message-1');
+      app.jumpButton.dispatch('click');
+      assert.equal(trace().open, false);
+      assert.equal(first().open, true);
+    }
+    app.view.destroy();
+  }
+});
+
+test('tool grouping never hides attention, unverified results, or interleaved commentary', () => {
+  const result = { schemaVersion: 1, kind: 'check', runId: 'r', artifactId: 'a', title: '报告', summary: '摘要',
+    itemCount: 0, items: [], truncated: false, scopeComplete: true, projectRevision: 1, contextRevision: 0 };
+  const part = { type: 'tool', tool: { kind: 'project', state: 'success', label: '检查项目', toolCallId: 'a' }, result };
+  const other = { ...part, tool: { ...part.tool, toolCallId: 'b' } };
+  const text = { type: 'text', text: '实际结论' };
+  const base = { id: 'm', role: 'assistant', status: 'complete', text: text.text, trace: { state: 'complete', runId: 1 },
+    live: { providerId: 'openai', model: 'test' }, parts: [part, other, text] };
+  const commentary = createMessage(documentStub(), { ...base, parts: [text, part, other, text] });
+  assert.deepEqual(commentary.querySelector('.msg__parts').children.map(node => node.className),
+    ['msg__text', 'agent-steps', 'msg__text']);
+  const issue = { ruleId: 'example.rule', title: '请核对', severity: 'blocker', sourceUrl: 'https://example.org/rule' };
+  for (const override of [
+    { provenance: 'imported' }, { status: 'stopped' }, { parts: [part, other] }, { error: '本轮异常' },
+    { parts: [part, text, other] }, { parts: [part, { ...other, result: null }, text] },
+    { parts: [part, { ...other, result: { ...result, itemCount: 1, items: [issue] } }, text] },
+    { parts: [part, { ...other, result: { ...result, itemCount: 1, items: [{ ...issue, severity: 'error' }] } }, text] },
+    { parts: [part, { ...other, result: { ...result, itemCount: 1, truncated: true } }, text] },
+    { parts: [part, { ...other, result: { ...result, scopeComplete: null } }, text] },
+    { parts: [part, { ...other, result: { ...result, scopeComplete: false } }, text] },
+    ...['fail', 'canceled'].map(state => ({ parts: [part, { ...other, tool: { ...other.tool, state } }, text] })),
+  ]) {
+    const article = createMessage(documentStub(), { ...base, ...override });
+    assert.equal(article.querySelector('.msg__parts').querySelectorAll('.tool-details').length, 2);
+  }
+});
+
 test('project agent preserves ordered multi-tool facts and text, opens local artifact, and stops only pending tools', async () => {
   const clock = frameClock();
   let active;

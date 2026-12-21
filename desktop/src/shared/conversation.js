@@ -714,6 +714,7 @@ export function mountConversation(options) {
     // Keep explicit disclosure choices, excluding the auto-opened local timeline.
     const disclosures = new Map();
     const partNodes = new Map();
+    let readingTool = false;
     for (const node of /** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'))) {
       if (autoOpened(node)) continue;
       disclosures.set(node.dataset.component, node);
@@ -722,7 +723,11 @@ export function mountConversation(options) {
       const part = message.parts?.[index];
       if (part?.type === 'tool' && part.tool.kind === 'project' && part.tool.toolCallId !== changedToolId
         && part.tool.state === 'success' && node.dataset.toolState === 'success'
-        && node.dataset.component === `project-tool-${part.tool.toolCallId}`) partNodes.set(index, node);
+        && node.dataset.component === `project-tool-${part.tool.toolCallId}`) {
+        partNodes.set(index, node);
+        if (node.open || (focused && node.contains(focused)) || (selected?.anchor && node.contains(selected.anchor))
+          || (selected?.focus && node.contains(selected.focus))) readingTool = true;
+      }
     }
     // Only a still-queued frame can have changed the Markdown since the last draw.
     for (const node of /** @type {NodeListOf<HTMLDivElement>} */ (article.querySelectorAll('.msg__text'))) {
@@ -739,7 +744,7 @@ export function mountConversation(options) {
       const previous = disclosures.get(detail.dataset.component);
       // Keep the default auto-open only on the transition into failure.
       if (previous && previous !== detail && !(detail.dataset.toolState === 'fail' && previous.dataset.toolState !== 'fail')) {
-        detail.open = previous.open;
+        detail.open = previous.open || (readingTool && detail.dataset.component === 'run-trace' && !!detail.querySelector('.agent-steps'));
       }
     }
     article.replaceWith(replacement);
@@ -1257,7 +1262,12 @@ export function mountConversation(options) {
     const collapsingHeight = detail.open && detail.dataset.component === 'run-trace'
       ? detail.clientHeight - summary.clientHeight : 0;
     followLatest = !readingDetails && isNearBottom(collapsingHeight);
-    setJumpHidden(followLatest);
+    // The native disclosure expands after the click. Only watch a fitting,
+    // settled reply until it overflows or the reader closes it.
+    const fits = readingDetails && detail.dataset.live === 'false' && messageWindow.end === messages.length
+      && scroll.scrollHeight <= scroll.clientHeight;
+    if (fits) resizeObserver?.observe(list);
+    setJumpHidden(followLatest || fits);
     rememberViewport();
   }
   /** @param {FocusEvent} event */
@@ -1355,8 +1365,8 @@ export function mountConversation(options) {
       const details = /** @type {NodeListOf<HTMLDetailsElement>} */ (article.querySelectorAll('details[data-component]'));
       for (const node of details) {
         const { component } = node.dataset;
-        // Closed is the running default. Saving it would suppress a first failure on another page.
-        if (node.dataset.toolState === 'running' && !node.open) continue;
+        // A default closed trace must not hide an open result that settles off-page.
+        if (!node.open && (node.dataset.toolState === 'running' || node.dataset.progress)) continue;
         if (component !== undefined && !autoOpened(node)) regions.disclosures.push({ messageId, component, open: Boolean(node.open) });
       }
     }
@@ -1409,9 +1419,22 @@ export function mountConversation(options) {
     }
     // Filtering opens matching stages; restore the user's current folds after its baseline.
     const findDetail = lookup('details[data-component]', node => node.dataset.component);
-    for (const item of saved?.disclosures || []) {
+    // Restore children first. An explicit outer fold on a settled run takes precedence.
+    const disclosures = saved?.disclosures || [];
+    const anchor = saved?.readingDetails ? saved.readingAnchor : null;
+    /** @type {HTMLDetailsElement | null} */
+    let readingTrace = null;
+    for (let i = disclosures.length - 1; i >= 0; i--) {
+      const item = disclosures[i];
       const detail = /** @type {HTMLDetailsElement | undefined} */ (findDetail(item.messageId, item.component));
-      if (detail && !autoOpened(detail)) detail.open = item.open;
+      if (!detail || detail === readingTrace || autoOpened(detail)) continue;
+      detail.open = item.open;
+      if (item.open && detail.dataset.foldable) {
+        const trace = /** @type {HTMLDetailsElement | null} */ (detail.closest('.run-trace'));
+        if (trace) trace.open = true;
+        // In older sessions the focused result was a sibling of the closed trace.
+        if (anchor?.messageId === item.messageId && anchor.component === item.component) readingTrace = trace;
+      }
     }
     const findReader = lookup('.tool-result-json, [data-reading-key]', node => node.dataset.readingKey || 'tool-result-json');
     for (const item of saved?.readingPositions || []) {
@@ -1524,6 +1547,11 @@ export function mountConversation(options) {
   const ResizeObserver = view?.ResizeObserver;
   const resizeObserver = ResizeObserver ? new ResizeObserver(entries => {
     if (destroyed) return;
+    if (entries.some(entry => entry.target === list)) {
+      if (readingDetails && jumpButton.hidden && scroll.scrollHeight > scroll.clientHeight) setJumpHidden(false);
+      if (!readingDetails || !jumpButton.hidden) resizeObserver?.unobserve(list);
+      if (entries.length === 1) return;
+    }
     const shell = /** @type {HTMLElement | null} */ (scroll.closest('.conversation-shell'));
     if (shell) {
       const offset = Math.ceil(shell.getBoundingClientRect().bottom - scroll.getBoundingClientRect().bottom + 14);
