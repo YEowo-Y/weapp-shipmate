@@ -10,7 +10,7 @@ import { checkMaintenanceFlows } from './native-maintenance-acceptance.mjs';
 import { checkSourceFreshnessFlows, prepareSourceFreshnessFixture } from './native-source-freshness-acceptance.mjs';
 import { checkSystemNotificationFlows } from './native-system-notification-acceptance.mjs';
 import { checkReadingFlows } from './native-reading-acceptance.mjs';
-import { checkPresentationFlows } from './native-presentation-acceptance.mjs';
+import { checkConversationRowMenus, checkPresentationFlows } from './native-presentation-acceptance.mjs';
 import { checkReleaseFlows, prepareReleaseCheckFixture } from './native-release-check-acceptance.mjs';
 import { checkOpenClaudeChat } from './native-open-claude-acceptance.mjs';
 import { checkResultTrust } from './native-result-trust-acceptance.mjs';
@@ -852,6 +852,19 @@ async function checkAgentFlows() {
     await until(() => inspect('return document.querySelector(".agent-steps").checkVisibility()'), 'both results expand');
     await assertToolLayout();
     await screenshot('p5-multiple-tool-results');
+    const steps = trace + ' .agent-steps';
+    const width = () => inspect('return document.querySelector(arguments[0]).clientWidth', [steps]);
+    const compact = await width();
+    assert.ok(await inspect(`const jump = document.querySelector('#desktopJump').getBoundingClientRect();
+      return [...document.querySelectorAll(arguments[0])].every(status => {
+        const box = status.getBoundingClientRect();
+        return jump.bottom <= box.top || jump.top >= box.bottom || jump.right <= box.left || jump.left >= box.right;
+      });`, [steps + ' .component-status']), 'jump button leaves step statuses readable');
+    await click(steps + ' .tool-details > summary');
+    assert.ok(await width() > compact, 'opening a result gives it more room on desktop');
+    await assertToolLayout();
+    await click(steps + ' .tool-details > summary');
+    assert.equal(await width(), compact, 'closing the result restores the compact group');
   });
   await checked('Agent streaming stop aborts the upstream and preserves completed tool records', async () => {
     const before = await toolsCount(); agentFixture.next([{hold:true,text:'P5_STREAMING '}]);
@@ -1018,6 +1031,7 @@ process.exitCode = 1;
     await screenshot('p5-tool-expanded-narrow');
   });
   await checkResultTrust({ run, checked, click, fill, find, inspect, text, command, until, screenshot, projectInvoke, selectProject, openDataSettings, quit, launch, requests, projectId });
+  await checkConversationRowMenus({ checked, activate: click, fill, press, inspect, command, until, screenshot, openNavigation });
 }
 
 async function checkConnectionsFlows() {
@@ -1354,7 +1368,7 @@ try {
     if (allBatchesMode || providerAgentMode) await checkProviderAgentFlows({ checked, click, fill, inspect, text, find, command, until, screenshot, projectInvoke, projectDialog, closeProjects, selectProject, openModelSettings, send, finished, requests, run, setFixture: handler => { providerAgentFixtureHandler = handler; } });
     if (allBatchesMode || repairMode) await checkProjectRepairFlows({ run, checked, click, fill, find, inspect, text, command, until, screenshot, projectInvoke, projectDialog, closeProjects, selectProject, quit, launch, requests });
   } else if (presentationMode) {
-    await checkPresentationFlows({ run, checked, click, fill, press, inspect, text, command, until, screenshot, projectInvoke, projectDialog, closeProjects, selectProject, chooseOption, quit, launch, refresh: refreshPresentation, requests });
+    await checkPresentationFlows({ run, checked, click, fill, press, inspect, text, command, until, screenshot, openNavigation, projectInvoke, projectDialog, closeProjects, selectProject, chooseOption, quit, launch, refresh: refreshPresentation, requests });
   } else if (readingMode) {
     await checkReadingFlows({ run, checked, click, fill, press, inspect, text, command, until, screenshot, projectInvoke, projectDialog, closeProjects, selectProject, quit, launch, refresh: refreshReading, requests });
   } else if (notificationsMode) {
