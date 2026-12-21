@@ -9,6 +9,10 @@
 - [shadcn/ui AI Elements Tool](https://github.com/shadcn-ui/ui/blob/b37b8de86abf8da35698ac8a0249118959330ed6/apps/v4/examples/base/tool-demo.tsx#L60-L107) 与 [Trace](https://github.com/shadcn-ui/ui/blob/b37b8de86abf8da35698ac8a0249118959330ed6/apps/v4/registry/bases/base/ui/trace.tsx#L24-L107) 的图标、标题、说明和状态由 [agentSummary](../desktop/src/shared/components/message.js) 生成。原生 `summary` 同时承担触发器和 `TraceLine` 的职责。未收到结果与明确失败使用不同的提示。
 - [assistant-ui tw-shimmer](https://github.com/assistant-ui/assistant-ui/blob/47cc85f61369b2c92b40826115550cd0ad29d1ac/packages/tw-shimmer/src/index.css#L141-L210) 的文字遮罩、渐变和位移只在等待时播放一遍。正文接管后停止，减少动态效果或强制颜色下保留静态文字。
 - [assistant-ui ToolFallback](https://github.com/assistant-ui/assistant-ui/blob/47cc85f61369b2c92b40826115550cd0ad29d1ac/packages/ui/src/components/react/assistant-ui/elements/tool-fallback.aui.tsx#L112-L118) 的计时格式用中文显示。模型生成期间折叠时跳过隐藏计时更新，展开前同步。运行结束后保留十分之一秒精度。
+- 连续调用参考 [AI Elements Queue](https://ui.shadcn.com/docs/ai-elements/base/queue) 和 [assistant-ui ToolGroup](https://www.assistant-ui.com/elements/tool-group)。收到第二次相邻调用时，已有工具行进入同一份有序列表。当前步骤标记为 `aria-current="step"`，只展示真实收到的事件。说明文字会分开前后两组工具。
+- [assistant-ui RunActivity](https://github.com/assistant-ui/assistant-ui/blob/051af3400680fbbdf0aa84365359320d0f903ac3/packages/ui/src/components/react/assistant-ui/elements/run-activity.tsx#L13-L115) 的运行摘要、有序步骤和独立答复区适配到现有的原生折叠控件。只有消息以一组相邻调用开头、之后有非空答复且全部结果可核验时，完成的工具行才移入运行记录。展开后复用原来的报告入口。用户已展开、聚焦或选中工具内容时，记录保持展开。
+
+单次调用、穿插说明的调用、失败、停止、导入记录、摘要缺失或截断、检查范围未确认或不完整、检查含阻断规则和条目报错均保留在原位置。旧版会话正在阅读的工具也应保持可见。相应的[阅读连续性测试](../tests/conversation-continuity.test.mjs)覆盖翻页期间完成、恢复旧会话和主动收起。Windows 原生验收另检查折叠时最终答复可读，展开可访问两份结果。
 
 | 收到的信号 | 用户看到的状态 |
 | --- | --- |
