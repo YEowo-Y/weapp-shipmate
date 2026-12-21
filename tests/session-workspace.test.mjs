@@ -80,6 +80,7 @@ const flatten = root => [root, ...root.children.flatMap(child => flatten(child))
 
 function rowMenu(app, id, action) {
   const row = flatten(app.host).find(item => item.dataset.action === 'recent-session' && item.dataset.sessionId === id);
+  find(row.parentNode, 'session-actions').click();
   const menu = row.parentNode.children[1].children[0];
   menu.fire('wa-select', { detail: { item: { value: action } } });
   menu.fire('wa-after-hide');
@@ -412,21 +413,45 @@ test('a follow scroll already captured by a text frame skips only the unchanged 
   workspace.destroy();
 });
 
-test('the sidebar creates menu items only for the session being opened', async () => {
-  const app = harness({ layout: 'sidebar' });
+test('restoring the sidebar keeps native triggers and mounts each menu only on first activation', async () => {
+  const sessions = Array.from({ length: 120 }, (_, i) => ({
+    id: 'session-' + (i + 1), title: 'Session ' + (i + 1), draft: '', messages: [],
+  }));
+  const app = harness({ layout: 'sidebar', loaded: {
+    version: 1, currentSessionId: 'session-1', sessionSequence: sessions.length, sessions,
+  } });
   const workspace = await app.mounting;
-  workspace.createSession();
-  const menus = flatten(app.host).filter(item => item.tag === 'wa-dropdown');
+  const triggers = flatten(app.host).filter(item => item.dataset.action === 'session-actions');
+  const menus = () => flatten(app.host).filter(item => item.tag === 'wa-dropdown');
   const items = () => flatten(app.host).filter(item => item.tag === 'wa-dropdown-item');
-  assert.equal(menus.length, 2);
-  assert.deepEqual(menus.map(menu => menu.children[0].tag), ['button', 'button']);
-  assert.equal(menus[1].children[0].type, 'button');
-  assert.ok(menus[1].children[0]['aria-label'].startsWith('会话操作：'));
+  assert.equal(triggers.length, sessions.length);
+  assert.equal(menus().length, 0);
   assert.equal(items().length, 0);
-  menus[1].fire('wa-show');
+  const trigger = triggers.at(-1);
+  assert.equal(trigger.tag, 'button');
+  assert.equal(trigger.type, 'button');
+  assert.equal(trigger['aria-haspopup'], 'menu');
+  assert.equal(trigger['aria-expanded'], 'false');
+  assert.ok(trigger['aria-label'].startsWith('会话操作：'));
+  // Older WebViews fall back to append(), which blurs the reparented button.
+  const remove = trigger.remove.bind(trigger);
+  trigger.remove = () => { remove(); app.doc.activeElement = app.doc.body; };
+  trigger.focus();
+  trigger.click();
+  const [menu] = menus();
+  assert.equal(menu.children[0], trigger);
+  assert.equal(menu.open, '');
+  assert.ok(app.doc.activeElement === trigger, 'keep focus through first mount');
+  trigger.click();
+  assert.equal(menus().length, 1);
+  assert.equal(menus()[0], menu);
   assert.deepEqual(items().map(item => item.value), ['rename', 'archive']);
   assert.equal(items()[1].disabled, false);
+  assert.equal(workspace.getCurrentSession().id, 'session-1');
+  const untouched = triggers[0].parentNode;
   workspace.destroy();
+  triggers[0].click();
+  assert.equal(untouched.children[0], triggers[0]);
 });
 
 test('returning from an empty conversation restores reading position after the host changes layout', async () => {
