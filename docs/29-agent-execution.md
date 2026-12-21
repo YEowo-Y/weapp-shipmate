@@ -2,7 +2,13 @@
 
 ## 怎样判断当前步骤
 
-桌面沿用现有的原生 `details / summary`、Lucide 图标和单个状态播报区。运行记录与项目工具卡共用标题结构，[状态表](../desktop/src/shared/components/presentation.js) 负责图标、标签和播报。交互参考 [shadcn/ui 的 Trace](https://ui.shadcn.com/docs/components/base/trace)、[AI Elements 的 Tool](https://ui.shadcn.com/docs/ai-elements/base/tool) 和 [assistant-ui 的 Tool fallback](https://www.assistant-ui.com/elements/tool-fallback)。展开记录只展示公开事件，读者自行决定是否收起。
+运行记录与项目工具共用一行式标题。[状态表](../desktop/src/shared/components/presentation.js) 负责 Lucide 图标、状态文字和单个播报区的提示。展开记录只展示公开事件，读者自行决定是否收起。
+
+消息区按源文件复用上游实现，保留原生 `details / summary` 和已有的按帧更新。没有为每条消息挂载 React。以下链接固定到本次移植的版本，MIT 许可随[样式](../desktop/src/product-polish.css)分发。
+
+- [shadcn/ui AI Elements Tool](https://github.com/shadcn-ui/ui/blob/b37b8de86abf8da35698ac8a0249118959330ed6/apps/v4/examples/base/tool-demo.tsx#L60-L107) 与 [Trace](https://github.com/shadcn-ui/ui/blob/b37b8de86abf8da35698ac8a0249118959330ed6/apps/v4/registry/bases/base/ui/trace.tsx#L24-L107) 的图标、标题、说明和状态由 [agentSummary](../desktop/src/shared/components/message.js) 生成。原生 `summary` 同时承担触发器和 `TraceLine` 的职责。未收到结果与明确失败使用不同的提示。
+- [assistant-ui tw-shimmer](https://github.com/assistant-ui/assistant-ui/blob/47cc85f61369b2c92b40826115550cd0ad29d1ac/packages/tw-shimmer/src/index.css#L141-L210) 的文字遮罩、渐变和位移只在等待时播放一遍。正文接管后停止，减少动态效果或强制颜色下保留静态文字。
+- [assistant-ui ToolFallback](https://github.com/assistant-ui/assistant-ui/blob/47cc85f61369b2c92b40826115550cd0ad29d1ac/packages/ui/src/components/react/assistant-ui/elements/tool-fallback.aui.tsx#L112-L118) 的计时格式用中文显示。模型生成期间折叠时跳过隐藏计时更新，展开前同步。运行结束后保留十分之一秒精度。
 
 | 收到的信号 | 用户看到的状态 |
 | --- | --- |
@@ -10,7 +16,7 @@
 | 开始接收参数 | 工具准备中。参数片段不会触发重绘或逐片播报 |
 | 收到有效参数 | 请求本机执行，等待本机返回结果 |
 | 工具返回有效摘要 | 显示成功、摘要条目数和核验入口。导入记录保留未核验提示 |
-| 明确的参数或工具错误 | 该工具失败，首次展开错误说明 |
+| 明确的参数或工具错误 | 该工具失败，首次展开错误说明。末尾工具与整轮报错完全相同时只在工具内展示原因，允许重试时按钮始终在折叠区外 |
 | 停止或断流时工具仍未返回 | 卡片显示未收到结果。整轮可标为已停止或失败，已返回的其他结果仍保留 |
 | 收到非空白正文 | 切到静态铅笔。继续输出时复用图标，终态移除撰写提示 |
 
