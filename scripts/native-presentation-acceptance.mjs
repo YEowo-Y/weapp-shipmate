@@ -6,7 +6,7 @@ import { checkSettingsWorkspaceFlows } from './native-settings-acceptance.mjs';
 
 // Actual native storage and UI, with labelled temporary project files only.
 // Appearance stress overrides stay in this isolated document and are restored.
-export async function checkPresentationFlows({ run, checked, click, fill, press, inspect, text, command, until, screenshot, projectInvoke, projectDialog, closeProjects, selectProject, chooseOption, quit, launch, refresh, requests }) {
+export async function checkPresentationFlows({ run, checked, click, fill, press, inspect, text, command, until, screenshot, openNavigation, projectInvoke, projectDialog, closeProjects, selectProject, chooseOption, quit, launch, refresh, requests }) {
   const projectId = 'presentation-project';
   const directory = resolve(run, '功能呈现真实项目夹具');
   const name = '社区活动预约与信息服务小程序 · 长项目名称排版验收';
@@ -342,49 +342,8 @@ export async function checkPresentationFlows({ run, checked, click, fill, press,
     assert.equal(await inspect('return document.querySelector("#desktopInput").value'), draft);
     await fill('#desktopInput', '');
   });
-  await checked('Conversation row menus rename inactive chats and archive drafts at wide and compact widths', async () => {
-    for (const width of [1200, 320]) {
-      await command('POST', '/window/rect', { width, height: 850 });
-      const navigation = async () => {
-        if (width <= 640 && !await inspect('return document.querySelector("#desktop-navigation").open')) await activate('#desktop-navigation > summary');
-      };
-      await navigation(); await activate('#sessionHost [data-action=new]');
-      const id = await inspect('return document.querySelector("[data-action=recent-session][aria-current=true]").dataset.sessionId');
-      await fill('#desktopInput', '菜单归档保留草稿 ' + width);
-      await navigation(); await activate('#sessionHost [data-action=new]');
-      await fill('#desktopInput', '当前编辑草稿 ' + width);
-      const row = '[data-action=recent-session][data-session-id="' + id + '"]';
-      const menu = row + ' + .session-workspace__recent-actions wa-dropdown';
-      await navigation();
-      await inspect('document.querySelector(arguments[0]).focus()', [menu + ' [data-action=session-actions]']);
-      await activate(menu + ' [data-action=session-actions]');
-      const bounds = await inspect('const row=document.querySelector(arguments[0]).getBoundingClientRect(), trigger=document.querySelector(arguments[1]).getBoundingClientRect();return {row:{top:row.top,bottom:row.bottom,right:row.right},trigger:{top:trigger.top,bottom:trigger.bottom,right:trigger.right}}', [row, menu + ' [data-action=session-actions]']);
-      assert.ok(bounds.trigger.top >= bounds.row.top - 1 && bounds.trigger.bottom <= bounds.row.bottom + 1 && bounds.trigger.right <= bounds.row.right + 1, 'context trigger stays within its conversation row');
-      await screenshot('conversation-row-menu-' + width);
-      await activate(menu + ' wa-dropdown-item[value=rename]');
-      await until(() => inspect('return document.querySelector("dialog[data-kind=rename]")?.open'), 'row rename dialog opens');
-      assert.equal(await inspect('return document.activeElement.getAttribute("aria-label")'), '会话名称');
-      await fill('[aria-label="会话名称"]', '会话菜单验收 ' + width);
-      await activate('dialog[data-kind=rename] [data-action=confirm]');
-      await until(() => inspect('return !document.querySelector("dialog[data-kind=rename]")'), 'rename closes');
-      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '当前编辑草稿 ' + width);
-      assert.equal(await inspect('return document.querySelector(arguments[0]).getAttribute("aria-current")', [row]), 'false');
-      await activate(menu + ' [data-action=session-actions]');
-      await activate(menu + ' wa-dropdown-item[value=archive]');
-      await until(() => inspect('return !document.querySelector(arguments[0])', [row]), 'inactive row archived');
-      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '当前编辑草稿 ' + width);
-      await activate('#desktop-sidebar-heading [data-action=history]');
-      await activate('dialog[data-kind=history] [data-action=filter-archived]');
-      await activate('dialog[data-kind=history] [data-action=restore-session][data-session-id="' + id + '"]');
-      await activate('dialog[data-kind=history] [data-action=filter-active]');
-      await activate('dialog[data-kind=history] [data-action=session][data-session-id="' + id + '"]');
-      await until(() => inspect('return !document.querySelector("dialog[data-kind=history]")'), 'restored conversation opens');
-      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '菜单归档保留草稿 ' + width);
-      await fill('#desktopInput', '');
-    }
-    await command('POST', '/window/rect', { width: 1200, height: 850 }); await home();
-    await screenshot('main-conversation-home');
-  });
+  await checkConversationRowMenus({ checked, activate, fill, press, inspect, command, until, screenshot, openNavigation });
+  await home(); await screenshot('main-conversation-home');
   await checked('Left rail and top quick actions stay reachable and return focus at desktop and compact widths', async () => {
     for (const width of [1200, 390, 320]) {
       await command('POST', '/window/rect', { width, height: 850 });
@@ -824,5 +783,57 @@ export async function checkPresentationFlows({ run, checked, click, fill, press,
     const final = await snapshot(), actual = await workflow();
     assert.equal(final.runs.length, 1); assert.equal(final.artifacts.length, 1); assert.deepEqual(requests, []);
     await writeFile(resolve(run, 'presentation-evidence.json'), JSON.stringify({ projectId, fileNames: Object.keys(files), projectFacts: actual.project.facts, confirmations: actual.confirmations, runCount: final.runs.length, artifactCount: final.artifacts.length, modelRequestCount: requests.length, currentConversationFind: { matchedMessageIds: reportIds, draftPreservedAfterReload: true, clickAndEnterLocateOriginalMessages: true }, fixture: 'Real native storage and manual UI actions; temporary labelled files; one explicit bundled preflight reused as two conversation records; no invoke mocks, OS browser or installed-release validation.' }, null, 2));
+  });
+}
+
+export async function checkConversationRowMenus({ checked, activate, fill, press, inspect, command, until, screenshot, openNavigation }) {
+  await checked('Conversation row menus rename inactive chats and archive drafts at wide and compact widths', async () => {
+    for (const width of [1200, 320]) {
+      await command('POST', '/window/rect', { width, height: 850 });
+      await openNavigation(); await activate('#desktop-new-session');
+      const id = await inspect('return document.querySelector("[data-action=recent-session][aria-current=true]").dataset.sessionId');
+      await fill('#desktopInput', '菜单归档保留草稿 ' + width);
+      await openNavigation(); await activate('#desktop-new-session');
+      await fill('#desktopInput', '当前编辑草稿 ' + width);
+      const row = '[data-action=recent-session][data-session-id="' + id + '"]';
+      const menu = row + ' + .session-workspace__recent-actions';
+      const trigger = menu + ' [data-action=session-actions]';
+      const firstItem = menu + ' wa-dropdown-item[value=rename]';
+      await openNavigation();
+      assert.equal(await inspect('const button=document.querySelector(arguments[0]); button.focus(); return button.getAttribute("aria-expanded")', [trigger]), 'false');
+      if (width === 1200) await press('\uE007');
+      else await activate(trigger);
+      await until(() => inspect('return document.querySelector(arguments[0]).getAttribute("aria-expanded") === "true" && document.activeElement.matches(arguments[1])',
+        [trigger, firstItem]), 'first activation focuses the rename item');
+      const bounds = await inspect('const row=document.querySelector(arguments[0]).getBoundingClientRect(), trigger=document.querySelector(arguments[1]).getBoundingClientRect();return {row:{top:row.top,bottom:row.bottom,right:row.right},trigger:{top:trigger.top,bottom:trigger.bottom,right:trigger.right}}', [row, trigger]);
+      assert.ok(bounds.trigger.top >= bounds.row.top - 1 && bounds.trigger.bottom <= bounds.row.bottom + 1 && bounds.trigger.right <= bounds.row.right + 1, 'context trigger stays within its conversation row');
+      await screenshot('conversation-row-menu-' + width);
+      await press('\uE00C');
+      await until(() => inspect(`const button=document.querySelector(arguments[0]);
+        return document.activeElement === button && button.getAttribute("aria-expanded") === "false" &&
+          !document.querySelector(arguments[1]).checkVisibility()`, [trigger, firstItem]), 'Escape hides the menu and returns focus to the original row action');
+      await activate(trigger);
+      await activate(firstItem);
+      await until(() => inspect('return document.querySelector("dialog[data-kind=rename]")?.open'), 'row rename dialog opens');
+      assert.equal(await inspect('return document.activeElement.getAttribute("aria-label")'), '会话名称');
+      await fill('[aria-label="会话名称"]', '会话菜单验收 ' + width);
+      await activate('dialog[data-kind=rename] [data-action=confirm]');
+      await until(() => inspect('return !document.querySelector("dialog[data-kind=rename]")'), 'rename closes');
+      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '当前编辑草稿 ' + width);
+      assert.equal(await inspect('return document.querySelector(arguments[0]).getAttribute("aria-current")', [row]), 'false');
+      await activate(trigger);
+      await activate(menu + ' wa-dropdown-item[value=archive]');
+      await until(() => inspect('return !document.querySelector(arguments[0])', [row]), 'inactive row archived');
+      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '当前编辑草稿 ' + width);
+      await activate('#desktop-search-open');
+      await activate('dialog[data-kind=history] [data-action=filter-archived]');
+      await activate('dialog[data-kind=history] [data-action=restore-session][data-session-id="' + id + '"]');
+      await activate('dialog[data-kind=history] [data-action=filter-active]');
+      await activate('dialog[data-kind=history] [data-action=session][data-session-id="' + id + '"]');
+      await until(() => inspect('return !document.querySelector("dialog[data-kind=history]")'), 'restored conversation opens');
+      assert.equal(await inspect('return document.querySelector("#desktopInput").value'), '菜单归档保留草稿 ' + width);
+      await fill('#desktopInput', '');
+    }
+    await command('POST', '/window/rect', { width: 1200, height: 850 });
   });
 }
