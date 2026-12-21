@@ -265,27 +265,40 @@ export async function mountSessionWorkspace({ host, input, sendButton, scroll, l
         row.dataset.sessionId = session.id;
         row.addEventListener('click', () => selectSession(session.id));
         const container = element('div', 'session-workspace__recent-entry');
-        const menu = element('wa-dropdown'); menu.setAttribute('placement', 'bottom-end');
+        const actions = element('div', 'session-workspace__recent-actions');
         const trigger = element('button'); trigger.type = 'button'; trigger.dataset.action = 'session-actions';
-        trigger.setAttribute('slot', 'trigger'); trigger.append(createIcon(doc, 'ellipsis'));
-        menu.append(trigger);
-        // wa-show runs before the dropdown selects and focuses its first item.
-        menu.addEventListener('wa-show', () => {
+        trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'false');
+        trigger.append(createIcon(doc, 'ellipsis'));
+        // Keep the native tab stop, but skip mounting a dropdown for every restored row.
+        let dispose = () => trigger.removeEventListener('click', openMenu);
+        function openMenu() {
+          dispose();
+          const menu = element('wa-dropdown'); menu.setAttribute('placement', 'bottom-end');
           const renameItem = element('wa-dropdown-item', '', '重命名'); renameItem.setAttribute('value', 'rename');
           const archiveItem = element('wa-dropdown-item', '', '归档'); archiveItem.setAttribute('value', 'archive');
           archiveItem.title = '归档并保留内容；当前回复将停止';
           archiveItem.disabled = temporaryMode;
+          dispose = bindActionMenu(menu, action => {
+            if (disposed || mutationBusy) return;
+            if (action === 'rename') renameSession(trigger, session.id);
+            else if (action === 'archive') void archiveFromSidebar(session.id, trigger);
+          });
+          trigger.setAttribute('slot', 'trigger');
+          actions.append(menu);
+          if ('moveBefore' in menu && typeof menu.moveBefore === 'function') menu.moveBefore(trigger, null);
+          else {
+            const focused = doc.activeElement === trigger;
+            menu.append(trigger);
+            if (focused) trigger.focus({ preventScroll: true });
+          }
           menu.append(renameItem, archiveItem);
-        }, { once: true });
-        const dispose = bindActionMenu(menu, action => {
-          if (disposed || mutationBusy) return;
-          if (action === 'rename') renameSession(trigger, session.id);
-          else if (action === 'archive') void archiveFromSidebar(session.id, trigger);
-        });
-        const actions = element('div', 'session-workspace__recent-actions'); actions.append(menu);
+          menu.setAttribute('open', '');
+        }
+        trigger.addEventListener('click', openMenu);
+        actions.append(trigger);
         container.append(row, actions);
         recent.insertBefore(container, recent.children[index] || null);
-        entry = { row, container, trigger, dispose, title: null, active: null };
+        entry = { row, container, trigger, dispose: () => dispose(), title: null, active: null };
         recentRows.set(session.id, entry);
       }
       if (recent.children[index] !== entry.container) recent.insertBefore(entry.container, recent.children[index] || null);
