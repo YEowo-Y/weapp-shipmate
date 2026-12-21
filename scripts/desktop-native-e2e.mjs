@@ -949,6 +949,14 @@ process.exitCode = 1;
       const message = await text(`${card} .tool-output-message`);
       assert.match(message, /本地项目工具未完成/u);
       assert.doesNotMatch(message, /synthetic child diagnostic/u);
+      assert.equal(await inspect(`
+        const tool = document.querySelector(arguments[0]);
+        const row = tool.querySelector('summary'), body = tool.querySelector('.tool-details__body');
+        const turn = tool.closest('[data-component="message"]');
+        return turn.innerText.split(arguments[1]).length === 2 &&
+          getComputedStyle(body).borderLeftColor === getComputedStyle(row).color &&
+          turn.querySelector('[data-action="retry"]').checkVisibility();
+      `, [card, message]), true, 'one failure explanation with a matching rail and visible retry');
       assert.equal(await inspect('return !!document.querySelector(arguments[0]);', [`${card} [data-action="open-artifact"]`]), false);
       await until(async () => (await snapshot()).runs.some(item =>
         item.state === 'failed' && !before.runs.some(previous => previous.id === item.id)), 'native failure is recorded');
