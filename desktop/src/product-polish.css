@@ -625,7 +625,8 @@
 }
 /* Queue: the same interactive rows stay readable in the stream and the completed trace. */
 .desktop-app .agent-steps {
-  width: fit-content; min-width: min(100%, 22rem); max-width: 100%; box-sizing: border-box;
+  /* Leave room beyond the centered jump button for each status and chevron. */
+  width: fit-content; min-width: min(100%, calc(var(--ds-measure) / 2 + 5rem)); max-width: 100%; box-sizing: border-box;
   margin: 0; list-style: none;
   padding: var(--ds-space-1); border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-lg);
 }
@@ -637,7 +638,7 @@
 }
 .desktop-app .agent-steps [aria-current="step"] > summary { background: var(--ds-sunken); }
 .desktop-app .agent-steps + .msg__text { margin-top: var(--ds-space-3); }
-.desktop-app .run-trace__body .agent-steps { width: 100%; }
+.desktop-app .agent-steps:has(> .agent-step > .tool-details[open]) { width: 100%; }
 .desktop-app .tool-details + .msg__text { margin-top: var(--ds-space-3); }
 .desktop-app .msg__text + :is(.tool-details[data-tool-phase], .agent-steps) { margin-top: var(--ds-space-2); }
 .desktop-app .tool-details[data-component="tool"] {
