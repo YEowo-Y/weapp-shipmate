@@ -161,17 +161,22 @@
 #desktopComposer { padding-top: var(--ds-space-2); }
 #desktopComposer .agent-composer {
   --composer-bg: var(--ds-raised);
-  --composer-action: var(--ds-accent);
-  --composer-action-hover: var(--ds-accent-hover);
-  --composer-action-ink: var(--ds-accent-ink);
+  --composer-action: var(--ds-ink-1);
+  --composer-action-hover: var(--ds-ink-2);
+  --composer-action-ink: var(--ds-canvas);
   --composer-muted: var(--ds-ink-2);
   --composer-placeholder: var(--ds-ink-3);
   background: var(--ds-raised);
 }
+#desktopComposer :is(.agent-composer__input, button), .desktop-app [data-slot="trace-line"] {
+  font-family: var(--ds-font-sans); letter-spacing: normal;
+}
 #desktopComposer .agent-composer__input { font-size: var(--ds-text-input); line-height: 1.5; color: var(--ds-ink-1); }
+#desktopComposer :is(.agent-composer__add, .agent-composer__model) { background: transparent; }
+#desktopComposer .agent-composer__add-icon { width: var(--ds-icon-lg); height: var(--ds-icon-lg); }
 #desktopComposer .agent-composer__send:disabled { background: var(--ds-selected); color: var(--ds-ink-3); opacity: 1; }
 #desktopComposer .agent-composer__send[data-mode="stop"] { background: var(--ds-ink-1); color: var(--ds-canvas); }
-#desktopComposer .agent-composer__model { padding-inline: var(--ds-space-3) var(--ds-space-2); color: var(--ds-ink-2); background: var(--ds-sunken); }
+#desktopComposer .agent-composer__model { padding-inline: var(--ds-space-2); color: var(--ds-ink-2); }
 #desktopComposer .agent-composer__model:is(:hover:not(:disabled), [aria-expanded="true"]) { color: var(--ds-ink-1); }
 #desktopComposer .agent-composer__model[aria-expanded="true"] .agent-composer__chevron { transform: rotate(180deg); }
 @container composer (max-width: 290px) {
@@ -478,8 +483,9 @@
 .desktop-app [data-slot="trace-line"][data-status="error"] { color: var(--ds-danger); }
 .desktop-app [data-slot="trace-line"] [data-slot="trace-title"] {
   min-width: 0; overflow-wrap: anywhere; color: inherit;
-  font-size: var(--ds-text-ui); font-weight: var(--ds-weight-medium);
+  font-size: var(--ds-text-ui); font-weight: var(--ds-weight-regular);
 }
+.desktop-app [data-status="running"] [data-slot="trace-title"] { font-weight: var(--ds-weight-medium); }
 .desktop-app [data-slot="trace-line"] [data-slot="trace-description"] {
   min-width: 0; font-size: var(--ds-text-caption); font-weight: var(--ds-weight-regular);
   color: var(--ds-ink-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-wrap: balance;
@@ -545,6 +551,9 @@
 }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   .desktop-app[data-motion="system"] :is(.run-trace__chevron, .tool-details__chevron) { transition: transform var(--ds-dur-state) var(--ds-ease-out); }
+  .desktop-app[data-motion="system"] [data-slot="trace-line"] {
+    transition: color var(--ds-dur-state) var(--ds-ease-out), background-color var(--ds-dur-state) var(--ds-ease-out);
+  }
   .desktop-app[data-motion="system"] [data-live="true"]:not([data-progress="writing"]) .run-trace__indicator { animation: ds-live-turn .9s linear infinite; }
   /* tw-shimmer's text mask and moving overlay. One pass, stopped on first ink. */
   @supports (-webkit-mask-clip: text) {
@@ -614,8 +623,23 @@
 .desktop-app .tool-details[data-component^="project-tool-"] {
   margin: 0 0 0 calc(-1 * var(--ds-space-2)); border: 0; background: transparent;
 }
+/* Queue: the same interactive rows stay readable in the stream and the completed trace. */
+.desktop-app .agent-steps {
+  width: fit-content; min-width: min(100%, 22rem); max-width: 100%; box-sizing: border-box;
+  margin: 0; list-style: none;
+  padding: var(--ds-space-1); border: 1px solid var(--ds-hairline); border-radius: var(--ds-radius-lg);
+}
+.desktop-app .agent-steps .tool-details[data-tool-phase] { margin: 0; }
+.desktop-app .agent-steps [data-slot="trace-line"] { width: 100%; box-sizing: border-box; }
+.desktop-app .agent-steps [data-slot="trace-title"] { flex: 1; }
+.desktop-app .agent-steps [data-tool-phase="success"] [data-slot="trace-icon"] {
+  background: var(--ds-selected); border-radius: var(--ds-radius-pill); padding: 2px; box-sizing: border-box;
+}
+.desktop-app .agent-steps [aria-current="step"] > summary { background: var(--ds-sunken); }
+.desktop-app .agent-steps + .msg__text { margin-top: var(--ds-space-3); }
+.desktop-app .run-trace__body .agent-steps { width: 100%; }
 .desktop-app .tool-details + .msg__text { margin-top: var(--ds-space-3); }
-.desktop-app .msg__text + .tool-details[data-tool-phase] { margin-top: var(--ds-space-2); }
+.desktop-app .msg__text + :is(.tool-details[data-tool-phase], .agent-steps) { margin-top: var(--ds-space-2); }
 .desktop-app .tool-details[data-component="tool"] {
   margin: var(--ds-space-1) 0; border: 1px solid transparent; border-radius: var(--ds-radius-md);
   transition: border-color var(--ds-dur-state) var(--ds-ease-standard);
