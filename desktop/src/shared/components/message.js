@@ -64,6 +64,7 @@ function traceIcon(doc, icon, className) {
 function agentSummary(doc, kind, icon, titles, status, description) {
   const line = element(doc, 'summary', `${kind}__header`);
   line.dataset.slot = 'trace-line';
+  if (status === 'running') line.setAttribute('aria-busy', 'true');
   if (status) line.dataset.status = status;
   for (const title of titles) title.dataset.slot = 'trace-title';
   line.append(traceIcon(doc, icon, kind === 'run-trace' ? 'run-trace__indicator' : 'tool-details__icon'), ...titles);
@@ -187,6 +188,7 @@ function createProjectToolCard(doc, tool, context) {
   card.dataset.toolState = card.dataset.state = String(tool.state);
   const state = getProjectToolPresentation(tool);
   applyToolPhase(card, state);
+  if (state.phase === 'running') card.setAttribute('aria-current', 'step');
   card.open = tool.state === 'fail';
   const title = element(doc, 'span', 'tool-details__title', tool.label);
   const status = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : state;
@@ -199,6 +201,8 @@ function createProjectToolCard(doc, tool, context) {
     const count = result.truncated ? `摘要 ${result.items.length}/${result.itemCount} 项` : `共 ${result.itemCount} 项`;
     title.append(element(doc, 'span', 'tool-details__count', count));
     const blockers = imported || result.kind !== 'check' ? 0 : result.items.filter(item => item.severity === 'blocker').length;
+    if (!imported && !result.truncated && !blockers && (result.kind !== 'check' || result.scopeComplete)
+      && !result.items.some(item => item.severity === 'error')) card.dataset.foldable = 'true';
     if (blockers) title.append(element(doc, 'span', 'tool-details__blockers', `${result.truncated ? '摘要中含' : '含'} ${blockers} 条阻断规则`));
     if (result.scopeComplete === false) title.append(element(doc, 'span', 'tool-details__notice', '扫描范围不完整'));
     body.append(element(doc, 'strong', '', result.title), element(doc, 'p', 'tool-output-message', result.summary));
@@ -440,8 +444,9 @@ export function getTraceSteps(message, writing) {
  * @param {RunTrace} trace
  * @param {LiveModel | null | undefined} live
  * @param {TraceStep[]} [steps]
+ * @param {HTMLElement | null} [results] Settled tool rows in place of a second, text-only timeline.
  */
-export function createRunTrace(doc, trace, live, steps = [], imported = false) {
+export function createRunTrace(doc, trace, live, steps = [], imported = false, results = null) {
   const card = element(doc, 'details', 'run-trace');
   const running = isLiveRun(trace.state);
   card.dataset.component = 'run-trace';
@@ -457,11 +462,13 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   labels.push(element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')));
   let tools;
   const body = element(doc, 'div', 'run-trace__body');
-  if (steps.length) {
-    const list = element(doc, 'ol', 'run-trace__steps');
-    list.setAttribute('role', 'list');
-    list.setAttribute('aria-label', '公开执行步骤');
-    let calls = 0, failed = 0, stopped = 0;
+  if (results || steps.length) {
+    const list = results ?? element(doc, 'ol', 'run-trace__steps');
+    if (!results) {
+      list.setAttribute('role', 'list');
+      list.setAttribute('aria-label', '公开执行步骤');
+    }
+    let calls = results?.children.length ?? 0, failed = 0, stopped = 0;
     for (const step of steps) {
       if (step.tool) {
         calls++;
@@ -552,6 +559,12 @@ export function createMessage(doc, message, { canRegenerate = false, partNodes, 
     content = [{ type: 'text', text: message.text }];
     if (message.tool) content.push({ type: 'tool', tool: message.tool, result: message.structuredResult, error: message.error });
   }
+  // ToolGroup / RunActivity: keep contiguous calls together without moving
+  // a tool across commentary or putting the answer inside the disclosure.
+  /** @type {HTMLElement | null} */
+  let queue = null;
+  /** @type {HTMLElement | null} */
+  let results = null;
   content.forEach((part, index) => {
     let node = partNodes?.get(index);
     if (!node && part.type === 'text') {
@@ -562,14 +575,33 @@ export function createMessage(doc, message, { canRegenerate = false, partNodes, 
       updateMessageText(node, part.text);
     } else if (!node && part.type === 'tool') {
       node = createToolCard(doc, part.tool, { result: part.result, error: part.error, messageId: message.id, provenance: message.provenance });
-    }
-    if (node) {
       node.dataset.partIndex = String(index);
+    }
+    if (!node) return;
+    if (message.live && part.type === 'tool') {
+      if (!queue && content[index + 1]?.type === 'tool') {
+        queue = element(doc, 'ol', 'agent-steps');
+        queue.setAttribute('role', 'list');
+        queue.setAttribute('aria-label', '项目工具步骤');
+        parts.append(queue);
+        const last = content.at(-1);
+        if (index === 0 && message.trace?.state === 'complete' && message.status === 'complete' && !message.error
+          && last?.type === 'text' && last.text?.trim()) results = queue;
+      }
+      if (queue !== results || !node.dataset.foldable) results = null;
+    } else queue = null;
+    if (queue) {
+      const row = element(doc, 'li', 'agent-step');
+      row.append(node);
+      queue.append(row);
+    } else {
       parts.append(node);
     }
   });
   // Keep the model's disclosure in one place as text and tools arrive.
-  const trace = message.trace && createRunTrace(doc, { ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind }, message.live, getTraceSteps(message, writing), imported);
+  const trace = message.trace && createRunTrace(doc, {
+    ...message.trace, kind: message.guide ? 'guide' : message.live ? 'model' : message.trace.kind,
+  }, message.live, results ? [] : getTraceSteps(message, writing), imported, results);
   if (trace && message.live) article.append(trace);
   article.append(parts);
   if (message.role === 'assistant' && !(trace && message.live)) {
