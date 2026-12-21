@@ -50,12 +50,29 @@ function applyToolPhase(card, view) {
   card.dataset.toolPhase = view.phase;
   card.dataset.settle = view.settle;
 }
-/** @param {Document} doc @param {'run-trace' | 'tool-details'} kind @param {string} icon @param {HTMLElement[]} labels */
-function agentSummary(doc, kind, icon, labels) {
-  const summary = element(doc, 'summary', `${kind}__header`);
-  summary.append(createIcon(doc, icon, kind === 'run-trace' ? 'run-trace__indicator' : 'tool-details__icon'),
-    ...labels, createIcon(doc, 'chevron-right', `${kind}__chevron`));
-  return summary;
+// shadcn/ui TraceLine and ToolRow, adapted to our native disclosure (MIT, see product-polish.css).
+/** @param {Document} doc @param {string} icon @param {string} className */
+function traceIcon(doc, icon, className) {
+  const node = createIcon(doc, icon, className);
+  node.setAttribute('data-slot', 'trace-icon');
+  return node;
+}
+/**
+ * @param {Document} doc @param {'run-trace' | 'tool-details'} kind @param {string} icon
+ * @param {HTMLElement[]} titles @param {'running' | 'error' | undefined} status @param {HTMLElement} [description]
+ */
+function agentSummary(doc, kind, icon, titles, status, description) {
+  const line = element(doc, 'summary', `${kind}__header`);
+  line.dataset.slot = 'trace-line';
+  if (status) line.dataset.status = status;
+  for (const title of titles) title.dataset.slot = 'trace-title';
+  line.append(traceIcon(doc, icon, kind === 'run-trace' ? 'run-trace__indicator' : 'tool-details__icon'), ...titles);
+  if (description) {
+    description.dataset.slot = 'trace-description';
+    line.append(description);
+  }
+  line.append(createIcon(doc, 'chevron-right', `${kind}__chevron`));
+  return line;
 }
 /** @param {HTMLElement} trace */
 export function showWriting(trace) {
@@ -67,7 +84,7 @@ export function showWriting(trace) {
   const phase = trace.querySelector('.run-trace__phase');
   if (phase) {
     trace.dataset.progress = 'writing';
-    trace.querySelector('.run-trace__indicator')?.replaceWith(createIcon(trace.ownerDocument, replyPhase.writingIcon, 'run-trace__indicator'));
+    trace.querySelector('.run-trace__indicator')?.replaceWith(traceIcon(trace.ownerDocument, replyPhase.writingIcon, 'run-trace__indicator'));
     phase.textContent = replyPhase.writing;
   }
 }
@@ -173,7 +190,8 @@ function createProjectToolCard(doc, tool, context) {
   card.open = tool.state === 'fail';
   const title = element(doc, 'span', 'tool-details__title', tool.label);
   const status = imported ? { label: `历史记录：${state.label} · 未核验`, tone: 'neutral' } : state;
-  const header = agentSummary(doc, 'tool-details', state.icon, [title, badge(doc, status)]);
+  const header = agentSummary(doc, 'tool-details', state.icon, [title],
+    state.phase === 'running' ? 'running' : state.settle === 'failed' ? 'error' : undefined, badge(doc, status));
   const body = element(doc, 'div', 'tool-details__body');
   if (imported) body.append(element(doc, 'p', 'tool-identity', '导入历史 · 尚未核验本机报告'));
   if (tool.state === 'success' && validateAgentResult(context.result).ok) {
@@ -437,6 +455,7 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
   const labels = [];
   if (current) labels.push(element(doc, 'span', 'run-trace__phase', current.pending ?? current.label));
   labels.push(element(doc, 'span', 'run-trace__label', formatTraceLabel(trace, Boolean(live) || trace.kind === 'model')));
+  let tools;
   const body = element(doc, 'div', 'run-trace__body');
   if (steps.length) {
     const list = element(doc, 'ol', 'run-trace__steps');
@@ -461,14 +480,13 @@ export function createRunTrace(doc, trace, live, steps = [], imported = false) {
       if (calls > 1) info.push(`${calls} 次工具请求`);
       if (failed) info.push(`${failed} 次失败`);
       if (stopped) info.push(`${stopped} 次未收到结果`);
-      const tools = element(doc, 'span', 'run-trace__tools', info.join(' · '));
+      tools = element(doc, 'span', 'run-trace__tools', info.join(' · '));
       if (failed) tools.dataset.tone = 'danger';
-      labels.push(tools);
     }
     body.append(list);
   }
   const icon = card.dataset.progress === 'writing' ? replyPhase.writingIcon : view.icon;
-  card.append(agentSummary(doc, 'run-trace', icon, labels), body);
+  card.append(agentSummary(doc, 'run-trace', icon, labels, running ? 'running' : trace.state === 'error' ? 'error' : undefined, tools), body);
   body.append(element(doc, 'p', 'run-trace__source', `运行 #${trace.runId} · ${imported ? '导入历史 · 未核验' : live ? `真实模型 · ${live.providerId} · ${live.label || live.model}` : trace.kind === 'guide' ? '本机规则工具' : trace.kind === 'model' ? '真实模型' : '本地演示'} · 会话记录，不含可恢复的执行检查点`));
   return card;
 }
@@ -589,7 +607,12 @@ export function createMessage(doc, message, { canRegenerate = false, partNodes, 
   if (message.error) {
     const error = element(doc, 'div', 'error-card');
     error.dataset.component = 'error';
-    error.append(element(doc, 'strong', '', '本次执行未完成'), element(doc, 'p', '', message.error.message));
+    // Only the final failed project step can stand in for the same run error.
+    const last = content.at(-1);
+    if (!(message.live && last?.type === 'tool' && last.tool.kind === 'project' &&
+        last.tool.state === 'fail' && last.error?.message === message.error.message)) {
+      error.append(element(doc, 'strong', '', '本次执行未完成'), element(doc, 'p', '', message.error.message));
+    }
     if (!message.record && message.error.retryable) error.append(action(doc, '重试本次请求', 'retry', message.id));
     article.append(error);
   }
