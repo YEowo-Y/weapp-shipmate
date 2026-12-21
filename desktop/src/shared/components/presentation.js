@@ -95,12 +95,20 @@ export function getRunAnnouncement(state, message) {
   if (state === 'stopped' && !message?.text) return '已在输出前停止。';
   return getRunPresentation(state).announcement;
 }
+// assistant-ui ToolFallback's formatToolDuration, localized for live runs (MIT, see product-polish.css).
+/** @param {number} ms */
+function formatToolDuration(ms) {
+  if (ms < 1000) return '不到 1 秒';
+  const seconds = ms / 1000;
+  if (seconds < 10) return `${(Math.floor(seconds * 10) / 10).toFixed(1)} 秒`;
+  if (seconds < 60) return `${Math.floor(seconds)} 秒`;
+  return `${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`;
+}
+
 /** @param {{ state: unknown; elapsedMs?: number }} trace */
 export function formatTraceLabel(trace, model = false) {
   const elapsed = typeof trace.elapsedMs === 'number' && Number.isFinite(trace.elapsedMs) ? Math.max(0, trace.elapsedMs) : 0;
-  const duration = `${(elapsed / 1000).toFixed(1)} 秒`;
-  // The open timeline identifies the live step, including tools between text chunks.
-  if (model && (trace.state === 'working' || trace.state === 'streaming')) return `运行记录 · ${duration}`;
+  if (model && (trace.state === 'working' || trace.state === 'streaming')) return `运行记录 · ${formatToolDuration(elapsed)}`;
   const label = model && trace.state === 'stopped' ? '已停止接收' : getRunPresentation(trace.state).label;
-  return `运行记录 · ${label} · ${duration}`;
+  return `运行记录 · ${label} · ${(elapsed / 1000).toFixed(1)} 秒`;
 }

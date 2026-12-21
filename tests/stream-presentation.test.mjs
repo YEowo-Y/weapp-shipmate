@@ -167,13 +167,36 @@ test('model replies keep one status disclosure before the stream and share Lucid
     const header = trace.children[0], tool = body.children[0].children[0];
     checkIcon(header.children[0], icon);
     checkIcon(tool.children[0], toolIcon);
-    for (const summary of [header, tool]) checkIcon(summary.children.at(-1), 'chevron-right');
+    for (const summary of [header, tool]) {
+      assert.equal(summary.dataset.slot, 'trace-line');
+      assert.equal(summary.children[0].attributes['data-slot'], 'trace-icon');
+      assert.equal(summary.children[1].dataset.slot, 'trace-title');
+      checkIcon(summary.children.at(-1), 'chevron-right');
+    }
+    assert.equal(tool.children[2].dataset.slot, 'trace-description');
+    assert.equal(tool.dataset.status, state === 'fail' ? 'error' : state === 'running' ? 'running' : undefined);
     if (state === 'running') {
       assert.match(body.children[0].textContent, /等待模型提供参数/);
       assert.doesNotMatch(message.textContent, /请求本机执行|等待本机工具返回结果|执行中/);
     }
     assert.equal(body.children[1].textContent, '核对结果');
   }
+});
+
+test('a failed project step owns its error once while retry remains accessible outside the disclosure', () => {
+  const render = message => createMessage(documentStub(), {
+    id: 'reply', role: 'assistant', status: 'error', live: { model: 'local', providerId: 'custom' },
+    error: { message, retryable: true },
+    parts: [{ type: 'tool', tool: { kind: 'project', toolCallId: 'one', label: '检查项目', state: 'fail' },
+      error: { message: '项目目录不可用' } }],
+  });
+  const shared = render('项目目录不可用');
+  assert.equal(shared.textContent.split('项目目录不可用').length - 1, 1);
+  const error = shared.children.find(node => node.dataset.component === 'error');
+  assert.equal(error.children[0].dataset.action, 'retry');
+  const distinct = render('模型连接中断');
+  assert.match(distinct.textContent, /项目目录不可用/);
+  assert.match(distinct.textContent, /模型连接中断/);
 });
 
 test('a stopped trace distinguishes cancellation from a failed tool and keeps the partial reply', () => {

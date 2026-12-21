@@ -630,6 +630,14 @@ export function mountConversation(options) {
     }
   }
 
+  // A queued frame may predate the reader's click. Use the clock at paint time.
+  /** @param {HTMLElement} trace @param {import('./conversation-controller.js').RunSnapshot} [timing] */
+  function syncDuration(trace, timing = controller.getSnapshot()) {
+    const label = trace.querySelector('.run-trace__label');
+    const value = formatTraceLabel(timing, Boolean(timing.live));
+    if (label && label.textContent !== value) label.textContent = value;
+  }
+
   /** @param {ConversationMessage} message */
   function drawStreamText(message) {
     if (!dirtyTextParts.size) return;
@@ -659,14 +667,12 @@ export function mountConversation(options) {
     }
     dirtyTextParts.clear();
     if (article && message.trace) {
-      const trace = /** @type {HTMLElement | null} */ (article.querySelector('.run-trace'));
-      const label = trace?.querySelector('.run-trace__label');
-      const value = formatTraceLabel(message.trace, Boolean(message.live));
-      if (label && label.textContent !== value) label.textContent = value;
+      const trace = /** @type {HTMLDetailsElement | null} */ (article.querySelector('.run-trace'));
+      if (trace && (trace.open || !trace.dataset.progress)) syncDuration(trace);
       if (writing && trace) showWriting(trace);
     }
     const copy = /** @type {HTMLButtonElement | null | undefined} */ (article?.querySelector('[data-action="copy"]'));
-    if (copy) copy.disabled = !message.text;
+    if (copy && copy.disabled === Boolean(message.text)) copy.disabled = !message.text;
     invalidateChangedCopies();
     restoreReadingAnchor(anchor);
     settleScroll();
@@ -855,8 +861,7 @@ export function mountConversation(options) {
       if (event.type === 'state') {
         const trace = /** @type {HTMLDetailsElement | null | undefined} */ (findArticle(current.id)?.querySelector('.run-trace'));
         if (trace) {
-          const label = trace.querySelector('.run-trace__label');
-          if (label) label.textContent = formatTraceLabel(current.trace, Boolean(current.live));
+          if (trace.open || !trace.dataset.progress) syncDuration(trace, event);
           trace.dataset.state = current.trace.state;
           trace.dataset.tone = getRunPresentation(current.trace.state).tone;
           const live = ['working', 'streaming'].includes(current.trace.state);
@@ -1239,6 +1244,10 @@ export function mountConversation(options) {
     // Local runs keep their automatically opened timeline.
     if (autoOpened(detail)) { event.preventDefault?.(); return; }
     readingDetails = !detail.open;
+    // The active phase hides elapsed time. Refresh it before native click/keyboard expansion.
+    if (readingDetails && detail.dataset.progress && messageId === activeAssistantId) {
+      syncDuration(detail);
+    }
     readingAnchor = readingDetails ? {
       messageId,
       component: detail.dataset.component,

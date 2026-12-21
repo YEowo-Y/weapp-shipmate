@@ -2265,7 +2265,9 @@ test('remounting the latest page can reveal the first text without a streaming D
   app.view.destroy();
 });
 
-test('model progress starts on one line and keeps a reader-opened timeline through tool boundaries', async () => {
+test('model progress starts on one line and keeps a reader-opened timeline through tool boundaries', async t => {
+  let now = 5000;
+  t.mock.method(Date, 'now', () => now);
   const clock = frameClock();
   let active;
   const app = harness([], { documentView: clock.documentView, requireModel: true,
@@ -2297,13 +2299,25 @@ test('model progress starts on one line and keeps a reader-opened timeline throu
   const header = trace().querySelector('.run-trace__phase');
   const writing = indicator();
   assert.ok(writing && writing !== waiting);
+  const time = trace().querySelector('.run-trace__label');
+  const hidden = time.textContent;
+  now += 2300;
   active.onDelta('，请稍候。'); clock.draw();
+  assert.equal(time.textContent, hidden, 'collapsed duration stays off the stream paint path');
   assert.equal(trace().querySelector('.run-trace__phase'), header);
   assert.equal(indicator(), writing);
+  active.onDelta(' '); // The reader can open the timeline before a queued frame paints.
+  now += 1200;
   let prevented = false;
   app.list.dispatch('click', { target: trace().querySelector('summary'), preventDefault() { prevented = true; } });
   assert.equal(prevented, false);
   trace().open = true;
+  assert.equal(time.textContent, '运行记录 · 3.5 秒');
+  clock.draw();
+  assert.equal(time.textContent, '运行记录 · 3.5 秒', 'a delayed frame cannot rewind the visible clock');
+  now += 1500;
+  active.onDelta('…'); clock.draw();
+  assert.equal(time.textContent, '运行记录 · 5.0 秒');
   assert.ok(app.view.getViewState().disclosures.some(item => item.component === 'run-trace' && item.open));
   const tool = (type, extra = {}) => active.onToolEvent({ type, toolName: 'project_read', toolCallId: 'a', ...extra });
   tool('tool-input-start');
