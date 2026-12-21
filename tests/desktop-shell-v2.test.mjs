@@ -465,6 +465,20 @@ test('F00 responsive drawers, modal triggers, tools-panel focus & header menu: 1
   prefsBtn.click();
   assert.equal(layout.dataset.sidebar, 'open', 'clicking modal trigger in narrow sidebar must NOT hide its return-focus button');
 
+  const rowAction = document.createElement('button');
+  rowAction.dataset.action = 'session-actions';
+  rowAction.setAttribute('aria-expanded', 'true');
+  sidebar.append(rowAction);
+  const dismissMenu = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  rowAction.dispatchEvent(dismissMenu);
+  assert.equal(dismissMenu.defaultPrevented, false, 'the nested menu gets the first Escape');
+  assert.equal(layout.dataset.sidebar, 'open', 'the row must stay available for focus return');
+  rowAction.setAttribute('aria-expanded', 'false');
+  rowAction.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(layout.dataset.sidebar, 'closed', 'the next Escape dismisses the drawer');
+  rowAction.remove();
+  sidebarExpand.click();
+
   // Backdrop click dismisses left drawer and restores focus to #desktop-sidebar-expand
   backdrop.click();
   assert.equal(layout.dataset.sidebar, 'closed');
