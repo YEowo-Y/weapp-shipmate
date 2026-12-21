@@ -47,6 +47,15 @@ test('trace labels preserve terminal states and bound invalid elapsed values', (
   assert.equal(formatTraceLabel({ state: 'complete', elapsedMs: NaN }), '运行记录 · 已完成 · 0.0 秒');
 });
 
+test('the open model timeline coarsens long live durations without rounding up or losing final precision', () => {
+  const live = elapsedMs => formatTraceLabel({ state: 'streaming', elapsedMs }, true);
+  assert.equal(live(580), '运行记录 · 不到 1 秒');
+  assert.equal(live(9999), '运行记录 · 9.9 秒');
+  assert.equal(live(59999), '运行记录 · 59 秒');
+  assert.equal(live(61430), '运行记录 · 1 分 1 秒');
+  assert.equal(formatTraceLabel({ state: 'complete', elapsedMs: 61430 }, true), '运行记录 · 已完成 · 61.4 秒');
+});
+
 test('tool output only exposes validated results for success, never stale terminal payloads', () => {
   const result = createDemoResult();
   const error = { message: 'A stale failure', code: 'stale_error' };
