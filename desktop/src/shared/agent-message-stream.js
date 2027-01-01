@@ -36,7 +36,16 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     return tool;
   };
   await readUIMessageStream(body, { signal, fail, checkAbort, maxBytes: Infinity, onData(payload) {
-    if (payload === '[DONE]') { if (!finished) malformed(); return true; }
+    if (payload === '[DONE]') {
+      if (!finished) malformed();
+      // Only a clean terminal can close a successful tool turn with no final
+      // model text. This receipt may enter follow-up history, so keep it generic.
+      if (toolIds.size && !hasText) {
+        checkAbort(signal);
+        onDelta('本机提示 · 工具结果已保存。模型未返回文字说明，可展开上方工具步骤查看结果。');
+      }
+      return true;
+    }
     const value = parseUIMessagePayload(payload, malformed);
     if (finished) malformed();
     if (value.type === 'error') fail(typeof value.errorText === 'string' && value.errorText.length <= 500 ? value.errorText : 'Agent 未完成本次执行。');
@@ -50,7 +59,7 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     }
     if (value.type === 'finish') {
       if (step || !hadStep || (!hasText && !toolIds.size)) malformed();
-      if (toolFailed || (value.finishReason && value.finishReason !== 'stop')) fail('模型未完成本次执行，已保留已有结果。');
+      if (toolFailed || ((toolIds.size || value.finishReason) && value.finishReason !== 'stop')) fail('模型未完成本次执行，已保留已有结果。');
       finished = true; return;
     }
     if (!step) malformed();
@@ -80,11 +89,13 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     } else if (value.type === 'tool-output-available') {
       if (!tool || tool.state !== 'running' || !validateAgentResult(value.output).ok || (/** @type {AgentResult} */ (value.output)).kind !== tool.input?.kind) malformed();
       tool.state = 'success';
+      hasText = false;
     } else if (value.type === 'tool-output-error') {
       if (!tool || tool.state !== 'running' || typeof value.errorText !== 'string' || value.errorText.length > 500) malformed(); tool.state = 'error';
     } else malformed();
     checkAbort(signal);
-    if (isAgentProgress(value)) onProgress?.();
+    const progress = isAgentProgress(value);
+    if (progress) onProgress?.();
     // The SDK can stream several inputs together. Only the head is running on
     // this device. Retain validated parameters, never the raw argument deltas.
     const event = /** @type {AgentToolEvent} */ (value);
@@ -96,7 +107,10 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     onToolEvent(event);
     if (tool.state === 'success' || tool.state === 'error') {
       pending.delete(value.toolCallId);
-      if (tool.state === 'error') { toolFailed = true; return; }
+      if (tool.state === 'error') {
+        toolFailed = true;
+        if (!progress) return;
+      }
       const next = pending.values().next().value;
       if (next?.queued) { checkAbort(signal); onToolEvent(next.queued); }
     }
