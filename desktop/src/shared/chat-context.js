@@ -43,25 +43,31 @@ export function fitChatHistory(history, required, model) {
   while (start >= 2 && history.length - start + required.length + 2 <= 100) {
     const question = history[start - 2], reply = history[start - 1];
     if (question.role !== 'user' || reply.role !== 'assistant') return history;
-    let content = reply.content;
+    const { content } = reply;
+    if (!content.trim()) break;
     // Each retained message needs one comma in the nonempty messages array.
     remaining -= size(JSON.stringify(question)) + 1;
-    const marker = '[前文省略] ';
-    while (content.trim()) {
-      if (content.length <= 32768) {
-        const bytes = size(JSON.stringify({ role: 'assistant', content })) + 1;
-        if (bytes <= remaining) {
-          if (content !== reply.content) return [question, { role: 'assistant', content }];
-          remaining -= bytes;
-          break;
-        }
+    const bytes = content.length <= 32768 ? size(JSON.stringify(reply)) + 1 : Infinity;
+    if (bytes > remaining) {
+      if (start !== history.length) break;
+      // Fit only the latest reply. Grow the retained suffix by whole JSON-encoded
+      // blocks, measuring each candidate block rather than recounting the suffix.
+      const marker = '[前文省略] ';
+      remaining -= size(JSON.stringify({ role: 'assistant', content: marker })) + 1;
+      let end = content.length, low = Math.max(0, end - 32768 + marker.length);
+      const trail = /[\uDC00-\uDFFF]/;
+      while (low < end && remaining > 0) {
+        if (trail.test(content[low])) { low++; continue; }
+        let mid = Math.floor((low + end) / 2);
+        if (trail.test(content[mid])) mid--;
+        const block = size(JSON.stringify(content.slice(mid, end))) - 2; // Exclude JSON quotes.
+        if (block > remaining) low = mid + 1;
+        else { remaining -= block; end = mid; }
       }
-      // Prefer complete recent turns. Keep the end of an oversized latest answer for follow-ups.
-      if (start !== history.length || remaining <= 0 || content.length <= marker.length * 2) return history.slice(start);
-      const keep = Math.min(32768 - marker.length, Math.floor(content.length / 2));
-      content = marker + content.slice(-keep).replace(/^[\uDC00-\uDFFF]/, '');
+      const suffix = content.slice(end);
+      return suffix.trim() ? [question, { role: 'assistant', content: marker + suffix }] : [];
     }
-    if (!content.trim()) break;
+    remaining -= bytes;
     start -= 2;
   }
   return start ? history.slice(start) : history;
