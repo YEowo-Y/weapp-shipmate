@@ -1002,6 +1002,40 @@ process.exitCode = 1;
     assert.equal(await inspect('return document.querySelector("#desktop-agent-read").checked || document.querySelector("#desktop-agent-share").checked'),false);
     await click('#desktop-agent-done'); await permissions(true,true);
   });
+  const threeToolTrace = '.run-trace:has(.agent-steps > .agent-step:nth-child(3))';
+  const longAnswer = Array.from({ length: 720 }, (_, i) =>
+    `第${i + 1}项请对照本机报告核对项目设置、上线清单以及诱导分享相关的审核说明。`).join('');
+  const readLongAnswer = () => inspect('return document.querySelector(arguments[0])?.textContent',
+    [threeToolTrace + ' + .msg__parts .msg__text']);
+  await checked('Three sequential project tools reach a fourth model request and a complete long answer', async () => {
+    const before = artifactIds(await snapshot());
+    const kinds = ['check', 'guide', 'explain'];
+    const calls = await runScenario('P5预检项目、生成清单并解释诱导分享', [...kinds.map(kind => ({ kind })), { text: longAnswer }]);
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every(call => !Object.hasOwn(call, 'max_output_tokens')));
+    const outputs = calls[3].input.filter(item => item.type === 'function_call_output').map(item => JSON.parse(item.output));
+    assert.deepEqual(outputs.map(output => output.kind), kinds);
+    assert.deepEqual(artifactIds(await snapshot()).filter(id => !before.includes(id)), outputs.map(output => output.artifactId).sort());
+    await until(() => inspect(`const trace = document.querySelector(arguments[0]);
+      return trace && !trace.open && !trace.querySelector('.agent-steps').checkVisibility();`, [threeToolTrace]), 'three completed tools fold together');
+    assert.equal(await readLongAnswer(), longAnswer);
+    await inspect('document.querySelector(arguments[0]).scrollIntoView({ block: "start", behavior: "instant" })', [threeToolTrace]);
+    await click(threeToolTrace + ' > summary');
+    await until(() => inspect(`const rows = document.querySelectorAll(arguments[0]);
+      return rows.length === 3 && [...rows].every(row => row.checkVisibility());`,
+      [threeToolTrace + ' [data-tool-state="success"] > summary']), 'all three results expand');
+    await screenshot('p5-three-tool-results');
+  });
+  await checked('An answer larger than the request budget remains complete when the next question is sent', async () => {
+    assert.ok(Buffer.byteLength(longAnswer) > 65536);
+    const prompt = '请继续解释最后一项';
+    const calls = await runScenario(prompt, [{ text: '最后一项请在本机报告中核对。' }]);
+    assert.equal(calls.length, 1);
+    const sent = JSON.stringify(calls[0].input);
+    assert.ok(sent.includes(prompt) && sent.includes('第720项') && !sent.includes('第1项请对照本机报告'));
+    assert.ok(await inspect('return [...document.querySelectorAll(".branch-note")].some(note => note.textContent.includes("历史"))'));
+    assert.equal(await readLongAnswer(), longAnswer);
+  });
   await checked('Restart retains Agent tool parts and artifacts but revokes both permissions without automatic inference', async () => {
     const history = async () => ({
       tools: (await toolCards()).map(({ id, state, phase, settle, label }) => ({ id, state, phase, settle, label })),
@@ -1010,6 +1044,7 @@ process.exitCode = 1;
     const before = await history(), count = requests.length;
     await quit(); await launch();
     assert.deepEqual(await history(), before);
+    assert.equal(await readLongAnswer(), longAnswer);
     assert.equal(requests.length, count);
     await connect(); await closeSettings(); await click('#desktop-agent-tools');
     assert.equal(await inspect('return document.querySelector("#desktop-agent-read").checked || document.querySelector("#desktop-agent-share").checked'),false);
@@ -1022,7 +1057,8 @@ process.exitCode = 1;
     await screenshot('p5-permissions-narrow'); await click('#desktop-agent-dismiss');
     await until(()=>inspect('return document.activeElement.id==="desktop-agent-tools"'),'P5 dialog returns focus'); await screenshot('p5-results-narrow');
     const closedRun = '.run-trace:not([open]):has(.agent-steps)';
-    if (await inspect('return !!document.querySelector(arguments[0])', [closedRun])) await click(closedRun + ' > summary');
+    const foldedCount = await inspect('return document.querySelectorAll(arguments[0]).length', [closedRun]);
+    for (let i = 0; i < foldedCount; i++) await click(closedRun + ' > summary');
     await assertToolLayout();
     const firstTool = '[data-component^="project-tool-"][data-tool-state="success"]';
     if (!(await inspect('return document.querySelector(arguments[0]).open', [firstTool]))) await click(`${firstTool} > summary`);
