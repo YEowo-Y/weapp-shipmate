@@ -1087,6 +1087,44 @@ process.exitCode = 1;
       row.scrollIntoView({ block: "center", behavior: "instant" });`, [threeToolTrace]);
     await screenshot('agent-batched-tools');
   });
+  await checked('Missing project folder stops only the check and keeps two independent local results', async () => {
+    const before = await snapshot(), ids = artifactIds(before);
+    const root = await realpath(run), parked = resolve(root, 'p5-offline');
+    assert.equal(dirname(await realpath(directory)), root);
+    await rename(directory, parked);
+    try {
+      const calls = await runScenario('检查项目，另用已有资料生成上线清单并解释诱导分享。', [{ kinds: ['check', 'guide', 'explain'] }]);
+      assert.equal(calls.length, 1);
+      assert.equal(await inspect('return document.querySelector("#desktopConversationStatus").dataset.state'), 'error');
+      assert.deepEqual((await toolCards()).slice(-3).map(card => card.state), ['fail', 'success', 'success']);
+      const state = await snapshot();
+      const runs = state.runs.filter(item => !before.runs.some(old => old.id === item.id));
+      assert.deepEqual(runs.map(item => [item.kind, item.state]).sort(), [['check', 'failed'], ['explain', 'succeeded'], ['guide', 'succeeded']]);
+      assert.equal(artifactIds(state).filter(id => !ids.includes(id)).length, 2);
+      const message = await inspect(`return [...document.querySelectorAll('[data-component="message"]')].at(-1).innerText;`);
+      assert.match(message, /部分工具未完成/);
+      assert.ok(!message.includes(directory));
+      await screenshot('agent-partial-results');
+    } finally {
+      await rename(parked, directory);
+    }
+  });
+  await checked('An empty answer after a successful read shows a local receipt without retry or private follow-up', async () => {
+    await permissions(true, false);
+    const before = artifactIds(await snapshot());
+    const calls = await runScenario('根据项目资料生成一份上线清单。', [{ kind: 'guide' }, { text: '   ' }]);
+    assert.equal(calls.length, 2);
+    assert.equal(await inspect('return document.querySelector("#desktopConversationStatus").dataset.state'), 'complete');
+    const added = artifactIds(await snapshot()).filter(id => !before.includes(id));
+    assert.equal(added.length, 1);
+    const receipt = '本机提示 · 工具结果已保存';
+    assert.ok((await text('#desktopMessages')).includes(receipt));
+    await screenshot('agent-local-receipt');
+    const follow = await runScenario('上条消息有模型说明吗？', [{ text: '上一条没有模型说明。' }]);
+    assert.equal(follow.length, 1);
+    const sent = JSON.stringify(follow[0].input);
+    assert.ok(sent.includes(receipt) && !sent.includes(added[0]) && !sent.includes(basename(directory)));
+  });
   await checked('Restart retains Agent tool parts and artifacts but revokes both permissions without automatic inference', async () => {
     const history = async () => ({
       tools: (await toolCards()).map(({ id, state, phase, settle, label }) => ({ id, state, phase, settle, label })),
