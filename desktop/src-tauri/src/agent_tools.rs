@@ -12,7 +12,7 @@ use std::{
 };
 use tauri::Manager;
 
-const LIMIT: Duration = Duration::from_secs(120);
+const IDLE_LIMIT: Duration = Duration::from_secs(120);
 static RUN_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -94,9 +94,22 @@ struct Frame {
 struct Grant {
     project_id: String,
     session_id: String,
-    created: Instant,
+    last_progress: Instant,
     calls: HashSet<String>,
     active: Option<String>,
+}
+impl Grant {
+    fn expired(&self, now: Instant) -> bool {
+        now.duration_since(self.last_progress) >= IDLE_LIMIT
+    }
+    fn refresh(&mut self, now: Instant) -> bool {
+        // Reject late activity even before the next expiry sweep.
+        if self.expired(now) {
+            return false;
+        }
+        self.last_progress = now;
+        true
+    }
 }
 #[derive(Default)]
 struct Registry {
@@ -116,7 +129,7 @@ impl AgentTools {
             };
             if let Ok(mut registry) = registry.lock() {
                 registry.grants.retain(|_, grant| {
-                    if grant.created.elapsed() < LIMIT {
+                    if !grant.expired(Instant::now()) {
                         return true;
                     }
                     if let Some(id) = &grant.active {
@@ -155,12 +168,19 @@ impl AgentTools {
             Grant {
                 project_id: permission.project_id,
                 session_id: permission.session_id,
-                created: Instant::now(),
+                last_progress: Instant::now(),
                 calls: HashSet::new(),
                 active: None,
             },
         );
         Ok(())
+    }
+    pub(crate) fn stream_progress(&self, request_id: &str) {
+        if let Ok(mut registry) = self.0.lock() {
+            if let Some(grant) = registry.grants.get_mut(request_id) {
+                grant.refresh(Instant::now());
+            }
+        }
     }
     pub(crate) fn revoke(&self, request_id: &str, runner: &ToolRunner) {
         if let Ok(mut registry) = self.0.lock() {
@@ -272,10 +292,11 @@ impl AgentTools {
             .get_mut(&frame.request_id)
             .ok_or("not_authorized")?;
         grant.active = None;
-        if grant.created.elapsed() >= LIMIT {
+        let output = project(&result.map_err(|error| error.code())?).map_err(|_| "tool_failed")?;
+        if !grant.refresh(Instant::now()) {
             return Err("tool_timeout");
         }
-        project(&result.map_err(|error| error.code())?).map_err(|_| "tool_failed")
+        Ok(output)
     }
 }
 fn valid_tool_call_id(id: &str) -> bool {
@@ -286,7 +307,8 @@ fn valid_tool_call_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 fn claim(grant: &mut Grant, tool_call_id: &str) -> Result<(), &'static str> {
-    if grant.created.elapsed() >= LIMIT {
+    let now = Instant::now();
+    if grant.expired(now) {
         return Err("not_authorized");
     }
     if grant.active.is_some() {
@@ -295,6 +317,7 @@ fn claim(grant: &mut Grant, tool_call_id: &str) -> Result<(), &'static str> {
     if !grant.calls.insert(tool_call_id.to_owned()) {
         return Err("invalid_request");
     }
+    grant.last_progress = now;
     Ok(())
 }
 
@@ -420,7 +443,7 @@ mod tests {
         Grant {
             project_id: "p".into(),
             session_id: "s".into(),
-            created: Instant::now(),
+            last_progress: Instant::now(),
             calls: HashSet::new(),
             active: None,
         }
@@ -459,18 +482,57 @@ mod tests {
     #[test]
     fn grant_allows_sequential_calls_but_rejects_duplicates_overlap_and_expiry() {
         let mut g = grant();
+        g.last_progress -= Duration::from_secs(90);
+        let before = g.last_progress;
         assert_eq!(claim(&mut g, "a"), Ok(()));
+        assert!(g.last_progress > before);
+        let accepted = g.last_progress;
         assert_eq!(claim(&mut g, "a"), Err("invalid_request"));
         g.active = Some("run".into());
         assert_eq!(claim(&mut g, "b"), Err("busy"));
+        assert_eq!(g.last_progress, accepted);
         g.active = None;
         for id in ["b", "c", "d", "e"] {
             assert_eq!(claim(&mut g, id), Ok(()));
         }
         assert_eq!(claim(&mut g, "a"), Err("invalid_request"));
         assert_eq!(claim(&mut g, "e"), Err("invalid_request"));
-        g.created = Instant::now() - LIMIT;
+        g.last_progress = Instant::now() - IDLE_LIMIT;
         assert_eq!(claim(&mut g, "f"), Err("not_authorized"));
+    }
+    #[test]
+    fn progress_can_cross_the_original_deadline_but_never_renew_an_idle_grant() {
+        let mut g = grant();
+        let start = g.last_progress;
+        assert!(g.refresh(start + Duration::from_secs(90)));
+        assert!(g.refresh(start + Duration::from_secs(180)));
+        let last = g.last_progress;
+        assert!(!g.refresh(last + IDLE_LIMIT));
+        assert!(!g.refresh(last + IDLE_LIMIT + Duration::from_secs(1)));
+        assert_eq!(g.last_progress, last);
+    }
+    #[test]
+    fn stream_progress_only_refreshes_the_matching_live_request() {
+        let tools = AgentTools::default();
+        let mut live = grant();
+        live.last_progress -= Duration::from_secs(60);
+        let before = live.last_progress;
+        let mut expired = grant();
+        expired.last_progress -= IDLE_LIMIT;
+        let stale = expired.last_progress;
+        {
+            let mut r = tools.0.lock().unwrap();
+            r.grants.insert("live".into(), live);
+            r.grants.insert("stale".into(), expired);
+        }
+        tools.stream_progress("other");
+        tools.stream_progress("stale");
+        assert_eq!(tools.0.lock().unwrap().grants["live"].last_progress, before);
+        tools.stream_progress("live");
+        let r = tools.0.lock().unwrap();
+        assert_eq!(r.grants.len(), 2);
+        assert!(r.grants["live"].last_progress > before);
+        assert_eq!(r.grants["stale"].last_progress, stale);
     }
     #[test]
     fn cancellation_removes_capability_and_preserves_tombstone() {
@@ -489,6 +551,7 @@ mod tests {
             &json!({"type":"project-tool-cancel","id":"c","requestId":"request"}),
             &runner
         ));
+        tools.stream_progress("request");
         let r = tools.0.lock().unwrap();
         assert!(r.grants.is_empty());
         assert!(r.used.contains("request"));

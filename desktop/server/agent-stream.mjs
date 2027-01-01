@@ -8,7 +8,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { validateChatRequest } from './chat-stream.mjs';
 import { ConnectionError } from './model-providers.mjs';
-import { AGENT_PROVIDERS, AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from '../src/shared/agent-contract.js';
+import { AGENT_PROVIDERS, AGENT_TOOL_NAME, isAgentProgress, validateAgentInput, validateAgentResult } from '../src/shared/agent-contract.js';
 
 const id = value => typeof value === 'string' && /^[\w-]{1,80}$/.test(value);
 const runs = channel('weapp-shipmate.agent.run');
@@ -47,7 +47,7 @@ export function validateAgentRequest(body, providerId = 'openai') {
  * @param {any} body
  * @param {Record<string, any>} [options]
  */
-export async function streamAgentResponse(res, key, body, { providerId = 'openai', fetchImpl = globalThis.fetch, signal, timeoutMs = 120_000, requestId, projectToolRunner } = {}) {
+export async function streamAgentResponse(res, key, body, { providerId = 'openai', fetchImpl = globalThis.fetch, signal, timeoutMs = 120_000, requestId, projectToolRunner, onProgress } = {}) {
   validateAgentRequest(body, providerId);
   if (!id(requestId) || typeof projectToolRunner !== 'function') throw new ConnectionError('agent_unavailable', '本地项目工具不可用。', 409);
   const controller = new AbortController(), seen = new Set();
@@ -66,12 +66,14 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
   const timer = setTimeout(abort, Math.min(timeoutMs, 120_000));
-  const aborted = new Promise((_, reject) => {
-    if (controller.signal.aborted) reject(failure());
-    else controller.signal.addEventListener('abort', () => reject(failure()), { once: true });
+  // Racing every read against one pending abort promise retains all losing
+  // reactions until the run ends. Only subscribe for the current operation.
+  const wait = operation => new Promise((resolve, reject) => {
+    const stop = () => reject(failure());
+    if (controller.signal.aborted) stop();
+    else controller.signal.addEventListener('abort', stop, { once: true });
+    Promise.resolve(operation).then(resolve, reject).finally(() => controller.signal.removeEventListener('abort', stop));
   });
-  // Attach immediately: a synchronous setup failure must not leak a rejection.
-  void aborted.catch(() => {});
   const emit = event => {
     if (!res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
@@ -102,7 +104,7 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
       const limited = new ReadableStream({
         async pull(stream) {
           try {
-            const { value, done } = await Promise.race([reader.read(), aborted]);
+            const { value, done } = await wait(reader.read());
             if (done) { stream.close(); return; }
             for (const byte of value) {
               const newline = byte === 13 || byte === 10;
@@ -160,7 +162,7 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
           seen.add(toolCallId); calls++; running = true;
           if (timing) timing.toolStart = performance.now();
           try {
-            const output = await Promise.race([projectToolRunner({ requestId, toolCallId, input, signal: controller.signal }), aborted]);
+            const output = await wait(projectToolRunner({ requestId, toolCallId, input, signal: controller.signal }));
             if (controller.signal.aborted || !validateAgentResult(output).ok || output.kind !== input.kind) throw failure();
             // Fresh run/artifact IDs alone do not mean the project has changed.
             const { runId: _run, artifactId: _artifact, ...content } = output;
@@ -191,7 +193,7 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
     });
     const iterator = result.toUIMessageStream({ generateMessageId: randomUUID, sendReasoning: false, sendSources: false, onError: errorMessage })[Symbol.asyncIterator]();
     while (true) {
-      const { value, done } = await Promise.race([iterator.next(), aborted]);
+      const { value, done } = await wait(iterator.next());
       if (done) break;
       if (value.type === 'finish') {
         if (failed || value.finishReason !== 'stop') throw failure();
@@ -204,9 +206,13 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
         continue;
       }
       if (value.type === 'abort') throw failure();
-      if (!hasText && value.type === 'text-delta' && value.delta.trim()) {
-        hasText = true;
-        if (timing) timing.firstTextMs = performance.now() - timing.start;
+      if (!controller.signal.aborted && isAgentProgress(value)) {
+        timer.refresh();
+        onProgress?.(requestId);
+        if (!hasText && value.type === 'text-delta') {
+          hasText = true;
+          if (timing) timing.firstTextMs = performance.now() - timing.start;
+        }
       }
       const { providerMetadata: _providerMetadata, ...publicEvent } = value;
       // A large provider delta must fit the UI reader's per-event frame even after JSON escaping.
@@ -228,7 +234,7 @@ export async function streamAgentResponse(res, key, body, { providerId = 'openai
       timing.state = signal?.aborted ? 'stopped' : 'error';
       timing.errorCode = signal?.aborted ? 'canceled' : controller.signal.aborted ? 'timeout' : recoveryCode ?? timing.errorCode ?? 'run_failed';
     }
-    emit({ type: 'error', errorText: signal?.aborted ? '已停止项目助手，已有结果保留在本机。' : controller.signal.aborted ? '项目助手执行超时，已有结果保留在本机。' : errorMessage() });
+    emit({ type: 'error', errorText: signal?.aborted ? '已停止项目助手，已有结果保留在本机。' : controller.signal.aborted ? '项目助手长时间没有进展，已停止，已有结果保留在本机。' : errorMessage() });
   } finally {
     clearTimeout(timer); signal?.removeEventListener('abort', abort); controller.abort();
     if (!res.destroyed) { res.write('data: [DONE]\n\n'); res.end(); }

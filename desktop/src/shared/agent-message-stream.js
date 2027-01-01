@@ -1,5 +1,5 @@
 // @ts-check
-import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
+import { AGENT_TOOL_NAME, isAgentProgress, validateAgentInput, validateAgentResult } from './agent-contract.js';
 import { isStreamId, parseUIMessagePayload, readUIMessageStream } from './ui-message-stream.js';
 
 /** @typedef {import('./agent-contract.js').AgentInput} AgentInput */
@@ -15,8 +15,9 @@ import { isStreamId, parseUIMessagePayload, readUIMessageStream } from './ui-mes
  * @param {import('./chat-transport.js').OnToolEvent} onToolEvent
  * @param {(message: string) => never} fail
  * @param {(signal: AbortSignal) => void} checkAbort
+ * @param {() => void} [onProgress]
  */
-export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, checkAbort) {
+export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, checkAbort, onProgress) {
   let started = false, finished = false, step = false, hadStep = false, hasText = false, toolFailed = false;
   /** @type {Map<string, 'open' | 'closed'>} */
   const texts = new Map();
@@ -55,7 +56,7 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     if (value.type === 'text-start') { if (!isStreamId(value.id) || texts.has(value.id)) malformed(); texts.set(value.id, 'open'); return; }
     if (value.type === 'text-delta') {
       if (typeof value.id !== 'string' || texts.get(value.id) !== 'open' || typeof value.delta !== 'string') malformed();
-      if (value.delta) hasText = true;
+      if (isAgentProgress(value)) { hasText = true; onProgress?.(); }
       checkAbort(signal); if (value.delta) onDelta(value.delta, { textId: value.id }); return;
     }
     if (value.type === 'text-end') { if (typeof value.id !== 'string' || texts.get(value.id) !== 'open') malformed(); texts.set(value.id, 'closed'); return; }
@@ -79,6 +80,7 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
       if (!tool || tool.state !== 'running' || typeof value.errorText !== 'string' || value.errorText.length > 500) malformed(); tool.state = 'error';
     } else malformed();
     checkAbort(signal);
+    if (isAgentProgress(value)) onProgress?.();
     // The matching branch validates this event's payload and current tool state.
     onToolEvent(/** @type {AgentToolEvent} */ (value));
   } });

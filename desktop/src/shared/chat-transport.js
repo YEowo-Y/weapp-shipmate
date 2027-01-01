@@ -1,6 +1,6 @@
 // @ts-check
 import { createConnectionClient, isUsableModelConnection } from './model-connection-client.js';
-import { isStreamId, parseUIMessagePayload, readUIMessageStream } from './ui-message-stream.js';
+import { isStreamId, parseUIMessagePayload, readUIMessageStream, startStreamTimeout } from './ui-message-stream.js';
 import { AGENT_PROVIDERS } from './agent-contract.js';
 
 export const SUPPORTED_CHAT_PROVIDERS = Object.freeze({ openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', deepseek: 'DeepSeek', glm: 'GLM · 智谱', kimi: 'Kimi', openrouter: 'OpenRouter', ollama: 'Ollama', custom: '自定义兼容服务' });
@@ -121,18 +121,16 @@ export async function streamChat({ providerId, model, messages, signal, agent, o
   if (typeof model !== 'string' || !model || !Array.isArray(messages) || !messages.length) fail('对话请求格式不正确。');
   if (agent && (!AGENT_PROVIDERS.includes(providerId) || agent.allowRead !== true || typeof agent.shareResults !== 'boolean' || !(/** @type {const} */ (['projectId', 'sessionId'])).every(key => isStreamId(agent[key])) || Object.keys(agent).some(key => !['projectId', 'sessionId', 'allowRead', 'shareResults'].includes(key)))) fail('项目工具授权格式无效。');
   const controller = new AbortController();
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timer;
   /** @type {(reason: unknown) => void} */
   let interrupt;
   /** @type {Promise<never>} */
   const interrupted = new Promise((_resolve, reject) => { interrupt = reject; });
   const stop = () => { controller.abort(); interrupt(abortError()); };
+  const timer = startStreamTimeout(() => {
+    controller.abort(); interrupt(new ChatTransportError('模型回复超时，已保留收到的文本；可手动重试。'));
+  }, timeoutMs, setTimer, clearTimer);
   signal?.addEventListener('abort', stop, { once: true });
   try {
-    timer = setTimer(() => {
-      controller.abort(); interrupt(new ChatTransportError('模型回复超时，已保留收到的文本；可手动重试。'));
-    }, timeoutMs);
     await Promise.race([interrupted, (async () => {
       // Load the Agent parser alongside connection discovery, before starting native work.
       const [snapshot, reader] = await Promise.all([
@@ -165,12 +163,12 @@ export async function streamChat({ providerId, model, messages, signal, agent, o
         void response.body?.cancel().catch(() => {});
         fail('本地服务返回了不支持的回复流格式，请重启应用或连接服务。');
       }
-      if (reader) await reader.readAgentStream(response.body, controller.signal, onDelta, onToolEvent, fail, checkAbort);
+      if (reader) await reader.readAgentStream(response.body, controller.signal, onDelta, onToolEvent, fail, checkAbort, timer.refresh);
       else await readTextStream(response.body, controller.signal, onDelta);
     })()]);
   } catch (error) {
     if (signal?.aborted) throw abortError();
     if (error instanceof ChatTransportError || (/** @type {{ name?: unknown } | null | undefined} */ (error))?.name === 'AbortError') throw error;
     fail('回复连接中断，请检查网络后手动重试。');
-  } finally { clearTimer(timer); signal?.removeEventListener('abort', stop); controller.abort(); }
+  } finally { timer.clear(); signal?.removeEventListener('abort', stop); controller.abort(); }
 }

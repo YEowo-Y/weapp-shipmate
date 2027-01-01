@@ -52,7 +52,7 @@ const sourcesMode = process.argv.includes('--sources');
 const notificationsMode = process.argv.includes('--notifications');
 const readingMode = process.argv.includes('--reading');
 const presentationMode = process.argv.includes('--presentation');
-const agentMode = process.argv.includes('--agent') || process.argv.includes('--p5');
+const agentMode = process.argv.includes('--agent') || process.argv.includes('--p5') || process.argv.includes('--agent-long-run');
 const connectionsMode = process.argv.includes('--connections') || process.argv.includes('--p4');
 const expectedIdentifier = process.argv.find(value => value.startsWith('--expected-identifier='))?.slice('--expected-identifier='.length);
 let projectDatabase;
@@ -1002,6 +1002,32 @@ process.exitCode = 1;
     assert.equal(await inspect('return document.querySelector("#desktop-agent-read").checked || document.querySelector("#desktop-agent-share").checked'),false);
     await click('#desktop-agent-done'); await permissions(true,true);
   });
+  if (process.argv.includes('--agent-long-run')) {
+    await checked('Progress for over 150 seconds keeps the same turn authorized for a late native check and final reply', async () => {
+      const before = artifactIds(await snapshot()), first = requests.length;
+      const progress = ['正在整理检查目标。', '正在核对项目范围。', '正在准备预检。', '接下来执行本机检查。'];
+      const answer = '长任务的预检报告已保存在本机。';
+      agentFixture.next([{ kind: 'check', progress, intervalMs: 39_000 }, { text: answer }]);
+      await send('P5持续输出后预检项目');
+      await until(async () => (await text('#desktopMessages')).includes(progress[0]), 'initial progress is visible');
+      await until(() => requests[first]?.aborted || requests.length > first + 1, 'late tool reaches model', 195_000);
+      assert.equal(requests[first].aborted, false);
+      assert.ok(requests[first].progressMs > 150_000);
+      await finished();
+      assert.equal(requests.length, first + 2);
+      const outputs = requests[first + 1].input.filter(item => item.type === 'function_call_output');
+      assert.equal(outputs.length, 1);
+      const result = JSON.parse(outputs[0].output);
+      assert.equal(result.kind, 'check');
+      assert.deepEqual(artifactIds(await snapshot()).filter(id => !before.includes(id)), [result.artifactId]);
+      assert.equal((await latestTool()).state, 'success');
+      assert.equal(await inspect('return document.querySelector("#desktopConversationStatus").dataset.state'), 'complete');
+      const transcript = await text('#desktopMessages');
+      for (const part of [...progress, answer]) assert.ok(transcript.includes(part));
+      await screenshot('agent-long-run');
+      process.stdout.write(`Agent progress before native check: ${requests[first].progressMs} ms\n`);
+    });
+  }
   const threeToolTrace = '.run-trace:has(.agent-steps > .agent-step:nth-child(3))';
   const longAnswer = Array.from({ length: 720 }, (_, i) =>
     `第${i + 1}项请对照本机报告核对项目设置、上线清单以及诱导分享相关的审核说明。`).join('');

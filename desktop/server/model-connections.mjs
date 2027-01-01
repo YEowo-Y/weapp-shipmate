@@ -76,7 +76,7 @@ function readBody(req, limit = 16_384) {
 
 // Shared broker: persistence is a private injected adapter; previews use memory.
 /** @param {Record<string, any>} [options] */
-export function createModelConnectionHandler({ fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 15_000, chatTimeoutMs = 120_000, guideRunner, guideTimeoutMs = 10_000, explainRunner, explainTimeoutMs = 10_000, maxSessions = 32, cookieName = COOKIE, credentialStore, customFetchImpl, projectToolRunner } = {}) {
+export function createModelConnectionHandler({ fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 15_000, chatTimeoutMs = 120_000, guideRunner, guideTimeoutMs = 10_000, explainRunner, explainTimeoutMs = 10_000, maxSessions = 32, cookieName = COOKIE, credentialStore, customFetchImpl, projectToolRunner, onAgentProgress } = {}) {
   if (typeof cookieName !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(cookieName)) throw new TypeError('Invalid session cookie name');
   const sessions = new Map();
   const context = (signal, endpoint) => ({ fetchImpl, signal, timeoutMs, endpoint, customFetchImpl });
@@ -359,7 +359,7 @@ export function createModelConnectionHandler({ fetchImpl = globalThis.fetch, now
         session.chat = run;
         const closed = () => run.controller.abort();
         res.once('close', closed);
-        try { await streamAgentResponse(res, session.credentials.get(id).key, body, { providerId: id, fetchImpl, requestId, projectToolRunner, signal: run.controller.signal, timeoutMs: chatTimeoutMs }); }
+        try { await streamAgentResponse(res, session.credentials.get(id).key, body, { providerId: id, fetchImpl, requestId, projectToolRunner, onProgress: onAgentProgress, signal: run.controller.signal, timeoutMs: chatTimeoutMs }); }
         finally { res.removeListener('close', closed); if (session.chat === run) session.chat = null; }
         return true;
       }

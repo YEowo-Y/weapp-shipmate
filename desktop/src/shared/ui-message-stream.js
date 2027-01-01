@@ -1,5 +1,28 @@
 // @ts-check
 /* global TextDecoder */
+
+// Keep one timer per request. Streaming progress only moves the deadline, even
+// when hundreds of events arrive in a single frame. Other routes never refresh.
+/**
+ * @param {() => void} expire
+ * @param {number} ms
+ * @param {typeof setTimeout} [setTimer]
+ * @param {typeof clearTimeout} [clearTimer]
+ */
+export function startStreamTimeout(expire, ms, setTimer = setTimeout, clearTimer = clearTimeout) {
+  let deadline = 0;
+  let timer = setTimer(check, ms);
+  function check() {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) timer = setTimer(check, Math.ceil(remaining));
+    else expire();
+  }
+  return {
+    refresh() { deadline = performance.now() + ms; },
+    clear() { clearTimer(timer); },
+  };
+}
+
 /** @param {unknown} value @returns {value is string} */
 export function isStreamId(value) { return typeof value === 'string' && value.length > 0 && value.length <= 256; }
 

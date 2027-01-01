@@ -147,6 +147,21 @@ fn public_event(event: &Value) -> bool {
             .as_object()
             .is_some_and(|map| map.keys().all(|key| fields.contains(&key.as_str())))
 }
+// Only the broker can distinguish model progress from status events in a stream.
+// Consume its private marker before checking the unchanged WebView allowlist.
+fn prepare_public_event(event: &mut Value) -> Option<bool> {
+    let progress = match event.as_object_mut()?.remove("agentProgress") {
+        None => false,
+        Some(Value::Bool(true))
+            if event["type"] == "chunk"
+                && event["data"].as_str().is_some_and(|s| !s.trim().is_empty()) =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    public_event(event).then_some(progress)
+}
 fn write_frame(stdin: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), ()> {
     let mut stdin = stdin.lock().map_err(|_| ())?;
     let frame = value.to_string() + "\n";
@@ -286,7 +301,7 @@ fn start(app: &tauri::AppHandle) -> crate::error::DesktopResult<Runtime> {
                     }
                     continue;
                 }
-                if !public_event(&event) {
+                let Some(progress) = prepare_public_event(&mut event) else {
                     crate::diagnostics::record_reason(
                         "model_bridge",
                         "warn",
@@ -294,7 +309,7 @@ fn start(app: &tauri::AppHandle) -> crate::error::DesktopResult<Runtime> {
                         "invalid_public_event",
                     );
                     break;
-                }
+                };
                 let Some(id) = event.get("id").and_then(Value::as_str).map(str::to_owned) else {
                     crate::diagnostics::record_reason(
                         "model_bridge",
@@ -314,6 +329,9 @@ fn start(app: &tauri::AppHandle) -> crate::error::DesktopResult<Runtime> {
                 event.as_object_mut().map(|e| e.remove("id"));
                 if let Ok(mut pending) = output_channels.lock() {
                     if let Some(channel) = pending.get(&id) {
+                        if progress {
+                            output_tools.stream_progress(&id);
+                        }
                         let _ = channel.send(event);
                     }
                     if terminal {
@@ -466,6 +484,33 @@ pub async fn model_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_marked_chunks_renew_progress_and_the_marker_stays_private() {
+        for data in ["", "  \n", "data: {\"type\":\"start-step\"}\n\n", "content"] {
+            let mut event = json!({"type":"chunk","id":"test-1","data":data});
+            assert_eq!(prepare_public_event(&mut event), Some(false));
+        }
+        let mut event = json!({"type":"chunk","id":"test-1","data":"ok","agentProgress":true});
+        assert!(!public_event(&event));
+        assert_eq!(prepare_public_event(&mut event), Some(true));
+        assert_eq!(event, json!({"type":"chunk","id":"test-1","data":"ok"}));
+    }
+    #[test]
+    fn rejects_invalid_progress_markers_and_private_fields() {
+        for mut event in [
+            json!({"type":"chunk","id":"test-1","data":"ok","agentProgress":false}),
+            json!({"type":"chunk","id":"test-1","data":"ok","agentProgress":"true"}),
+            json!({"type":"chunk","id":"test-1","data":"ok","agentProgress":null}),
+            json!({"type":"chunk","id":"test-1","data":"ok","agentProgress":true,"extra":true}),
+            json!({"type":"chunk","id":"test-1","data":" ","agentProgress":true}),
+            json!({"type":"chunk","id":"test-1","data":1,"agentProgress":true}),
+            json!({"type":"chunk","id":"test-1","agentProgress":true}),
+            json!({"type":"chunk","id":"","data":"ok","agentProgress":true}),
+            json!({"type":"end","id":"test-1","agentProgress":true}),
+        ] {
+            assert_eq!(prepare_public_event(&mut event), None);
+        }
+    }
     #[test]
     fn private_frames_never_pass_public_dispatch() {
         assert!(public_event(

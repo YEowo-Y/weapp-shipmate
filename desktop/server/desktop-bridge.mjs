@@ -27,8 +27,11 @@ export function validateRequest(request) {
 // browser access is denied except an exact, single-use OAuth callback.
 export async function createDesktopBridge({ emit, brokerOptions = {} }) {
   const secret = randomBytes(32).toString('hex');
-  const handler = createModelConnectionHandler(brokerOptions);
   const pending = new Map();
+  const handler = createModelConnectionHandler({ ...brokerOptions, onAgentProgress(id) {
+    const request = pending.get(id);
+    if (request && !request.controller.signal.aborted) request.progress = true;
+  } });
   let cookie = '', flow = null, closed = false, flowRevision = 0;
   const server = createServer(async (req, res) => {
     if (req.headers.host !== `127.0.0.1:${server.address()?.port}`) { res.writeHead(403); res.end(); return; }
@@ -64,7 +67,8 @@ export async function createDesktopBridge({ emit, brokerOptions = {} }) {
       return;
     }
     const controller = new AbortController();
-    pending.set(id, controller);
+    const state = { controller, progress: false };
+    pending.set(id, state);
     const timeout = setTimeout(() => controller.abort(), 140_000);
     try {
       const changesFlow = value.path.endsWith('/oauth/start') || value.path.endsWith('/oauth/cancel') || value.path.endsWith('/openrouter/disconnect') || value.path.endsWith('/openrouter/connect');
@@ -96,9 +100,18 @@ export async function createDesktopBridge({ emit, brokerOptions = {} }) {
         emit({ id, type: 'chunk', data: text });
       } else {
         const decoder = new TextDecoder();
-        for await (const chunk of response.body) emit({ id, type: 'chunk', data: decoder.decode(chunk, { stream: true }) });
-        const rest = decoder.decode();
-        if (rest) emit({ id, type: 'chunk', data: rest });
+        // Coalesce progress with the next private IPC frame. Never trust text in
+        // the provider stream to extend the native grant, or add a second frame.
+        const forward = data => {
+          if (!data || controller.signal.aborted) return;
+          if (state.progress && /\S/.test(data)) {
+            state.progress = false;
+            timeout.refresh();
+            emit({ id, type: 'chunk', data, agentProgress: true });
+          } else emit({ id, type: 'chunk', data });
+        };
+        for await (const chunk of response.body) forward(decoder.decode(chunk, { stream: true }));
+        forward(decoder.decode());
       }
       emit({ id, type: 'end' });
     } catch {
@@ -107,10 +120,10 @@ export async function createDesktopBridge({ emit, brokerOptions = {} }) {
   }
   return {
     request,
-    cancel(id) { pending.get(id)?.abort(); },
+    cancel(id) { pending.get(id)?.controller.abort(); },
     async close() {
       closed = true; flow = null; cookie = '';
-      for (const controller of pending.values()) controller.abort();
+      for (const { controller } of pending.values()) controller.abort();
       handler.dispose(); server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     },
