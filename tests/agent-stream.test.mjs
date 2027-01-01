@@ -52,7 +52,7 @@ test('SDK trial: one OpenAI provider + check tool executes once then returns sta
   assert.equal(tools, 1); assert.equal(requests.length, 2);
   assert.equal(requests[0].url, 'https://api.openai.com/v1/responses');
   assert.equal(requests[0].parallel_tool_calls, false); assert.equal(requests[0].store, false);
-  assert.equal(requests[0].max_output_tokens, 2048);
+  assert.equal(Object.hasOwn(requests[0], 'max_output_tokens'), false);
   assert.ok(events.some(event => event.type === 'tool-input-available'));
   assert.deepEqual(events.find(event => event.type === 'tool-output-available').output, output);
   assert.equal(events.at(-1).type, 'finish');
@@ -145,7 +145,79 @@ test('total timeout and stop reach native tool and abort without a success finis
     assert.equal(nativeSignal?.aborted, true); assert.ok(!events.some(event => event.type === 'finish'));
   }
 });
-test('duplicate calls and two-tool budget never execute a third local task', async () => {
+test('one Agent turn runs distinct tools to completion and leaves private summaries local', async () => {
+  const inputs = [{ kind: 'check', query: '' }, { kind: 'guide', query: '' },
+    ...Array.from({ length: 4 }, (_, n) => ({ kind: 'explain', query: '拒因 ' + n }))];
+  const requests = [], calls = [];
+  const stream = await runStream({
+    fetchImpl: async (_, init) => {
+      const i = requests.length;
+      requests.push(JSON.parse(init.body));
+      return response(inputs[i] ? toolEvents(inputs[i], 'call-' + i) : textEvents('所有结果已保存。'));
+    },
+    projectToolRunner: async ({ input }) => { calls.push(input); return { ...output, kind: input.kind, scopeComplete: null }; },
+  });
+  const text = [], results = [];
+  await readAgentStream(new Response(stream).body, new AbortController().signal, delta => text.push(delta), event => {
+    if (event.type === 'tool-output-available') results.push(event.output.kind);
+  });
+  assert.deepEqual(calls, inputs);
+  assert.deepEqual(results, inputs.map(item => item.kind));
+  assert.equal(requests.length, inputs.length + 1);
+  assert.ok(!JSON.stringify(requests).includes(output.summary));
+  assert.equal(text.join(''), '所有结果已保存。');
+});
+
+test('long Agent replies survive large deltas and cumulative SSE overhead without truncation', async () => {
+  const [start, part, end, finish] = textEvents('首' + '中文🙂'.repeat(40000));
+  const chunks = Array(14).fill(part);
+  const stream = await runStream({ fetchImpl: async () => response([start, ...chunks, end, finish]) });
+  const received = [];
+  await readAgentStream(new Response(stream).body, new AbortController().signal, delta => received.push(delta), assert.fail);
+  const answer = received.join('');
+  assert.equal(answer.length, chunks.length * part.delta.length);
+  assert.ok(answer === part.delta.repeat(chunks.length));
+  assert.ok(received.every(chunk => chunk.isWellFormed()));
+});
+
+test('the upstream event size guard still rejects a single oversized frame', async () => {
+  const events = await run({ fetchImpl: async () => response(textEvents('x'.repeat(2_097_152))) });
+  assert.equal(events.at(-1).type, 'error');
+  assert.ok(!events.some(event => event.type === 'finish'));
+});
+
+test('only shared changes can affect whether the model gets another tool step', async () => {
+  for (const shareResults of [false, true]) {
+    const requests = [];
+    const events = await run({
+      fetchImpl: async (_, init) => {
+        const request = JSON.parse(init.body);
+        requests.push(request);
+        return response(request.tool_choice === 'none' || requests.length > 3
+          ? textEvents('检查完毕。') : toolEvents(undefined, 'call-' + requests.length));
+      },
+      projectToolRunner: async () => ({ ...output, projectRevision: requests.length }),
+    }, { ...body, agent: { ...body.agent, shareResults } });
+    assert.equal(requests.length, shareResults ? 4 : 3);
+    assert.equal(events.at(-1).type, 'finish');
+    if (!shareResults) assert.ok(!JSON.stringify(requests).includes('projectRevision'));
+  }
+});
+
+test('repeating an unchanged observation leaves a final answer step without tools', async () => {
+  const requests = [];
+  const events = await run({
+    fetchImpl: async (_, init) => {
+      requests.push(JSON.parse(init.body));
+      return response(requests.length < 3 ? toolEvents(undefined, 'call-' + requests.length) : textEvents('检查没有变化。'));
+    },
+    projectToolRunner: async ({ toolCallId }) => ({ ...output, runId: toolCallId, artifactId: 'result-' + toolCallId }),
+  }, { ...body, agent: { ...body.agent, shareResults: true } });
+  assert.equal(requests.at(-1).tool_choice, 'none');
+  assert.equal(events.at(-1).type, 'finish');
+});
+
+test('duplicate IDs and a tool call during finalization never execute further local work', async () => {
   for (const repeated of [true, false]) {
     let requests = 0, calls = 0;
     const events = await run({ fetchImpl: async () => response(toolEvents({ kind: 'check', query: '' }, repeated ? 'same-call' : `call-${++requests}`)), projectToolRunner: async () => { calls++; return output; } });
