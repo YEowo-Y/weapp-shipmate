@@ -1,0 +1,85 @@
+// @ts-check
+import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
+import { isStreamId, parseUIMessagePayload, readUIMessageStream } from './ui-message-stream.js';
+
+/** @typedef {import('./agent-contract.js').AgentInput} AgentInput */
+/** @typedef {import('./agent-contract.js').AgentResult} AgentResult */
+/** @typedef {import('./chat-transport.js').AgentToolEvent} AgentToolEvent */
+/** @typedef {{ state: 'input' | 'running' | 'success' | 'error'; inputLength: number; input?: AgentInput }} ToolProgress */
+
+// Agent mode uses the SDK's standard lifecycle, independently of the legacy text subset.
+/**
+ * @param {ReadableStream<Uint8Array>} body
+ * @param {AbortSignal} signal
+ * @param {import('./chat-transport.js').OnDelta} onDelta
+ * @param {import('./chat-transport.js').OnToolEvent} onToolEvent
+ * @param {(message: string) => never} fail
+ * @param {(signal: AbortSignal) => void} checkAbort
+ */
+export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, checkAbort) {
+  let started = false, finished = false, step = false, hadStep = false, hasText = false, toolFailed = false;
+  /** @type {Map<string, 'open' | 'closed'>} */
+  const texts = new Map();
+  const toolIds = new Set();
+  /** @type {(ToolProgress & {id: string}) | undefined} */
+  let stepTool;
+  /** @type {() => never} */
+  const malformed = () => fail('Agent 回复流格式或执行顺序无效，已保留收到的内容。');
+  /** @param {Record<string, unknown>} value */
+  const createTool = value => {
+    if (!isStreamId(value.toolCallId) || value.toolName !== AGENT_TOOL_NAME || stepTool || toolIds.has(value.toolCallId)) return malformed();
+    toolIds.add(value.toolCallId);
+    stepTool = { id: value.toolCallId, state: 'input', inputLength: 0 };
+    return stepTool;
+  };
+  await readUIMessageStream(body, { signal, fail, checkAbort, maxBytes: Infinity, onData(payload) {
+    if (payload === '[DONE]') { if (!finished) malformed(); return true; }
+    const value = parseUIMessagePayload(payload, malformed);
+    if (finished) malformed();
+    if (value.type === 'error') fail(typeof value.errorText === 'string' && value.errorText.length <= 500 ? value.errorText : 'Agent 未完成本次执行。');
+    if (value.type === 'abort') fail('执行已中止，已保留收到的内容。');
+    if (value.type === 'start') { if (started || !isStreamId(value.messageId)) malformed(); started = true; return; }
+    if (!started) malformed();
+    if (value.type === 'start-step') { if (step) malformed(); step = true; return; }
+    if (value.type === 'finish-step') {
+      if (!step || [...texts.values()].includes('open') || stepTool?.state === 'input' || stepTool?.state === 'running') malformed();
+      if (stepTool?.state === 'error') toolFailed = true;
+      stepTool = undefined; texts.clear(); step = false; hadStep = true; return;
+    }
+    if (value.type === 'finish') {
+      if (step || !hadStep || (!hasText && !toolIds.size)) malformed();
+      if (toolFailed || (value.finishReason && value.finishReason !== 'stop')) fail('模型未完成本次执行，已保留已有结果。');
+      finished = true; return;
+    }
+    if (!step) malformed();
+    if (value.type === 'text-start') { if (!isStreamId(value.id) || texts.has(value.id)) malformed(); texts.set(value.id, 'open'); return; }
+    if (value.type === 'text-delta') {
+      if (typeof value.id !== 'string' || texts.get(value.id) !== 'open' || typeof value.delta !== 'string') malformed();
+      if (value.delta) hasText = true;
+      checkAbort(signal); if (value.delta) onDelta(value.delta, { textId: value.id }); return;
+    }
+    if (value.type === 'text-end') { if (typeof value.id !== 'string' || texts.get(value.id) !== 'open') malformed(); texts.set(value.id, 'closed'); return; }
+    if (!isStreamId(value.toolCallId)) malformed();
+    let tool = stepTool?.id === value.toolCallId ? stepTool : undefined;
+    if (value.type === 'tool-input-start') { if (tool) malformed(); createTool(value); }
+    else if (value.type === 'tool-input-delta') {
+      if (!tool || tool.state !== 'input' || typeof value.inputTextDelta !== 'string') malformed();
+      tool.inputLength += value.inputTextDelta.length; if (tool.inputLength > 32768) malformed();
+    } else if (value.type === 'tool-input-available' || value.type === 'tool-input-error') {
+      if (!tool) tool = createTool(value);
+      if (tool.state !== 'input' || value.toolName !== AGENT_TOOL_NAME) malformed();
+      if (value.type === 'tool-input-available') {
+        if (!validateAgentInput(value.input).ok) malformed();
+        tool.state = 'running'; tool.input = /** @type {AgentInput} */ (value.input);
+      } else { if (typeof value.errorText !== 'string' || value.errorText.length > 500) malformed(); tool.state = 'error'; }
+    } else if (value.type === 'tool-output-available') {
+      if (!tool || tool.state !== 'running' || !validateAgentResult(value.output).ok || (/** @type {AgentResult} */ (value.output)).kind !== tool.input?.kind) malformed();
+      tool.state = 'success';
+    } else if (value.type === 'tool-output-error') {
+      if (!tool || tool.state !== 'running' || typeof value.errorText !== 'string' || value.errorText.length > 500) malformed(); tool.state = 'error';
+    } else malformed();
+    checkAbort(signal);
+    // The matching branch validates this event's payload and current tool state.
+    onToolEvent(/** @type {AgentToolEvent} */ (value));
+  } });
+}
