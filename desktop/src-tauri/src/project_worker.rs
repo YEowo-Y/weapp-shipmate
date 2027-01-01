@@ -54,7 +54,9 @@ fn read_reply(pipe: impl Read, id: &str) -> Result<String, ToolFailure> {
     }
     if !ok {
         let detail: String = serde_json::from_slice(&bytes).map_err(|_| invalid)?;
-        return report(Some(1), false, vec![], detail.as_bytes()).map_err(Into::into);
+        return report(Some(1), false, vec![], detail.as_bytes())
+            .map_err(crate::error::DesktopError::into_tool_rejection)
+            .map_err(Into::into);
     }
     report(Some(0), false, bytes, &[]).map_err(Into::into)
 }
@@ -344,6 +346,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(start.elapsed() >= IDLE - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_valid_worker_rejections_are_item_failures() {
+        let rejected =
+            read_reply(b"[\"3\",false]\n\"local detail\"\n".as_slice(), "3").unwrap_err();
+        assert_eq!(rejected.code(), "tool_rejected");
+        assert!(rejected.to_string().contains("local detail"));
+        for input in [
+            "[\"4\",false]\n\"bad\"\n",
+            "[\"3\",false]\n\"bad\"",
+            "[\"3\",false]\n{}\n",
+            "[\"3\",false]\n\"bad\"\nextra\n",
+            "[\"3\",true]\n\n",
+        ] {
+            let failure = read_reply(input.as_bytes(), "3").unwrap_err();
+            assert_eq!(failure.code(), "tool_failed");
+        }
     }
 
     #[test]
