@@ -1,5 +1,6 @@
 // @ts-check
 /* global navigator, window */
+import { fitChatHistory } from './chat-context.js';
 import { AGENT_TOOL_NAME, validateAgentInput, validateAgentResult } from './agent-contract.js';
 import { createMessage, showWriting, updateMessageText, updateMessageState, updateGuideFilter, getGuideViewState, restoreGuideViewState } from './components/message.js';
 import { renderMessageText } from './components/message-markdown.js';
@@ -1004,6 +1005,7 @@ export function mountConversation(options) {
     }
   }
 
+  const historyNotice = '发送时已省略部分历史，本机保留全文。';
   const controller = createConversationController({
     planFactory: options.planFactory || createDemoPlan,
     onEvent: handleEvent,
@@ -1012,7 +1014,11 @@ export function mountConversation(options) {
     cancelSchedule: options.cancelSchedule,
     transport: options.transport && (request => {
       const turn = assistantMessage();
-      return options.transport?.({ ...request, onCancelResult(acknowledged) {
+      return options.transport?.({ ...request, onHistoryTrim() {
+        if (turn && !request.signal.aborted && turn === assistantMessage() && !sourceUserMessage(turn)?.branchNote?.includes(historyNotice)) {
+          turn.branchNote = historyNotice;
+        }
+      }, onCancelResult(acknowledged) {
         // A delayed bridge receipt must never overwrite a newer notice, turn or session.
         if (destroyed || !request.signal.aborted || !turn || turn !== assistantMessage() || turn.status !== 'stopped'
             || status.dataset.announcement !== 'run' || status.textContent !== getRunAnnouncement('stopped', turn)) return;
@@ -1110,14 +1116,19 @@ export function mountConversation(options) {
       const edited = currentEdit ? messages.find(message => message.id === currentEdit.messageId) : null;
       const previous = [...messages].reverse().find(message => !message.record);
       const selection = modelSelection;
+      let historyShortened = false;
       if (!submitOptions.plan && !guide && selection && (!requestContext.pendingScenario || requestContext.pendingScenario === 'normal')) {
         const history = edited ? (edited.live?.providerId === selection.providerId && edited.live?.model === selection.model ? edited.live.messages.slice(0, -1) : [])
           : previous?.role === 'assistant' && previous.status === 'complete' && previous.live?.providerId === selection.providerId && previous.live?.model === selection.model
             ? [...previous.live.messages, { role: 'assistant', content: previous.text }] : [];
-        live = copyLive({ ...selection, messages: [...history, { role: 'user', content: text }] });
+        const question = { role: 'user', content: text };
+        const fitted = fitChatHistory(history, [question], selection.model);
+        historyShortened = fitted !== history;
+        live = copyLive({ ...selection, messages: [...fitted, question] });
         requestContext = { references: [], pendingScenario: 'normal' };
       }
-      const branchNote = submitOptions.branchNote || (fromComposer && pendingEdit ? '由较早消息编辑后生成；原版本已保留。' : undefined);
+      let branchNote = submitOptions.branchNote || (fromComposer && pendingEdit ? '由较早消息编辑后生成；原版本已保留。' : undefined);
+      if (historyShortened) branchNote = (branchNote || '') + historyNotice;
       activeSourceUserId = nextMessageId('user');
       messages.push({
         id: activeSourceUserId,
