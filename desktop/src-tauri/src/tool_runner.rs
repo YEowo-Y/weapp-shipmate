@@ -29,6 +29,7 @@ impl ToolFailure {
             Self::Canceled => "canceled",
             Self::TimedOut => "tool_timeout",
             Self::Busy => "busy",
+            Self::Failed(error @ crate::error::DesktopError::ToolRejected(_)) => error.kind(),
             Self::Failed(_) => "tool_failed",
         }
     }
