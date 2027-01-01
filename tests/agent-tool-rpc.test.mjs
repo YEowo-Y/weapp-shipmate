@@ -41,6 +41,16 @@ test('private project RPC timeout and owner exit cancel native work', async () =
   await assert.rejects(pending, { code: 'canceled' });
 });
 
+test('only an explicit native rejection with no result can allow queued reads to proceed', async () => {
+  const frames = [], rpc = createAgentToolRpc(frame => frames.push(frame));
+  for (const reply of [{ ok: true, result: {} }, { ok: false, result }, {}, { ok: false }]) {
+    const pending = rpc.run(args);
+    rpc.receive({ type: 'project-tool-result', id: frames.at(-1).id, errorCode: 'tool_rejected', ...reply });
+    await assert.rejects(pending, error => (error.code === 'tool_rejected') === (reply.ok === false && !('result' in reply)));
+  }
+  rpc.close();
+});
+
 test('private project RPC preserves typed recovery codes without native diagnostics', async () => {
   const frames = [], rpc = createAgentToolRpc(frame => frames.push(frame));
   for (const code of ['busy', 'tool_timeout', 'not_authorized', 'invalid_request', 'tool_failed', 'canceled']) {
