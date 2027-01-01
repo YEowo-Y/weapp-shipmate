@@ -39,10 +39,35 @@ test('live permission is eligible for each reviewed provider and revoked on prov
   assert.equal(permissions.snapshot().eligible, false);
 });
 
-test('Google SDK-internal continuation cannot exceed three upstream requests or start native work', async () => {
+test('Google can finish a long decode across requests', async () => {
+  const fixture = agentProviderFixtures.google;
+  let requests = 0;
+  const result = await run('google', { fetchImpl: async () => {
+    requests++;
+    return response(requests === 5 ? fixture.stream() : [{ candidates: [{ index: 0, content: { role: 'model', parts: [{ text: '段落' + requests }] }, finishReason: 'CONTINUATION', continuationToken: 'next-' + requests }] }]);
+  } });
+  assert.equal(requests, 5);
+  assert.equal(result.events.at(-1).type, 'finish');
+  assert.ok(result.stream.includes('段落4'));
+});
+
+test('text before and after a Google tool keeps distinct transcript parts when the SDK restarts IDs', async () => {
+  const { stream } = agentProviderFixtures.google;
+  const first = stream({ input });
+  first[0].candidates[0].content.parts.unshift({ text: '先检查。' });
+  let calls = 0;
+  const result = await run('google', { fetchImpl: async () => response(++calls === 1 ? first : stream()) });
+  const parts = new Map();
+  await readAgentStream(new Response(result.stream).body, new AbortController().signal,
+    (delta, { textId }) => parts.set(textId, (parts.get(textId) || '') + delta),
+    event => { if (event.type === 'tool-output-available') parts.set(event.toolCallId, '工具完成'); });
+  assert.deepEqual([...parts.values()], ['先检查。', '工具完成', '本机报告已生成。']);
+});
+
+test('a repeated Google continuation token stops without starting native work', async () => {
   let requests = 0, calls = 0;
   const result = await run('google', {
-    fetchImpl: async () => response([{ candidates: [{ index: 0, content: { role: 'model', parts: [{ text: '尚未结束' }] }, finishReason: 'CONTINUATION', continuationToken: `next-${++requests}` }] }]),
+    fetchImpl: async () => response([{ candidates: [{ index: 0, content: { role: 'model', parts: [{ text: '尚未结束' }] }, finishReason: 'CONTINUATION', continuationToken: ++requests === 2 ? 'next-b' : 'next-a' }] }]),
     projectToolRunner: async () => { calls++; return output; },
   });
   assert.equal(requests, 3); assert.equal(calls, 0);
@@ -68,6 +93,23 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     if (providerId === 'anthropic') assert.equal(requests[0].tool_choice.disable_parallel_tool_use, true);
   });
 
+  test(`${providerId}: independent tools can continue past three steps without an app token cap`, async () => {
+    const sequence = [input, { kind: 'guide', query: '' }, { kind: 'explain', query: '诱导分享' }, { kind: 'explain', query: '缺少备案' }];
+    let requests = 0;
+    const calls = [];
+    const result = await run(providerId, { fetchImpl: async (_, init) => {
+      const payload = JSON.parse(init.body);
+      if (providerId === 'anthropic') assert.ok(payload.max_tokens > 2048);
+      else assert.equal(payload.generationConfig?.maxOutputTokens, undefined);
+      const next = sequence[requests++];
+      return response(fixture.stream(next ? { input: next, callId: 'call-' + requests } : {}));
+    }, projectToolRunner: async ({ input }) => { calls.push(input); return { ...output, kind: input.kind, scopeComplete: null }; } });
+    assert.deepEqual(calls, sequence);
+    assert.equal(requests, 5);
+    assert.equal(result.events.at(-1).type, 'finish');
+    await readAgentStream(new Response(result.stream).body, new AbortController().signal, () => {}, () => {});
+  });
+
   test(`${providerId}: explicit sharing sends only validated summary; tool failures stay actionable`, async () => {
     let requests = 0, last;
     const result = await run(providerId, { fetchImpl: async (_, init) => { last = JSON.parse(init.body); return response(fixture.stream(++requests === 1 ? { input } : {})); } }, { ...body(fixture.model), agent: { ...body(fixture.model).agent, shareResults: true } });
@@ -84,7 +126,7 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     }
   });
 
-  test(`${providerId}: stop, timeout and tool budget use the same bounded runner`, async () => {
+  test(`${providerId}: stop, timeout and repeated results do not start another tool`, async () => {
     for (const stop of [false, true]) {
       const controller = new AbortController(); let nativeSignal;
       const result = await run(providerId, { signal: controller.signal, timeoutMs: 50, fetchImpl: async () => response(fixture.stream({ input })), projectToolRunner: async ({ signal }) => { nativeSignal = signal; if (stop) controller.abort(); return new Promise(() => {}); } });
