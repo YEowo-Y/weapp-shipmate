@@ -80,6 +80,31 @@ test('native adapter forwards only fixed model requests and harmless headers', a
   assert.equal(await response.text(), '你好');
 });
 
+test('only active Agent streams can outlive the desktop request deadline', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = ms => { now += ms; t.mock.timers.tick(ms); };
+  for (const mode of ['chat', 'agent']) {
+    const b = bridge();
+    const response = b.fetcher('/api/model-connections/openai/' + mode, { method: 'POST' });
+    b.emit(headers);
+    const reader = (await response).body.getReader();
+    advance(90000); b.emit({ type: 'chunk', data: '正文' });
+    await reader.read();
+    advance(60000);
+    if (mode === 'agent') {
+      assert.equal(b.calls.length, 1);
+      advance(90000);
+    }
+    await assert.rejects(reader.read(), /超时/);
+    assert.equal(b.calls.filter(call => call.command === 'model_cancel').length, 1);
+    b.emit({ type: 'chunk', data: 'late' });
+    advance(160000);
+    assert.equal(b.calls.length, 2);
+  }
+});
+
 test('abort before native acceptance still cancels once the request is registered', async () => {
   let accepted; const calls = [];
   const fetcher = createDesktopModelFetch({ createChannel: () => ({}), invoke(command) { calls.push(command); return command === 'model_request' ? new Promise(resolve => { accepted = resolve; }) : Promise.resolve(); } });
