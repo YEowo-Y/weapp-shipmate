@@ -13,6 +13,27 @@ function bridge() {
 }
 const headers = { type: 'headers', status: 200, headers: { 'content-type': 'text/plain', 'set-cookie': 'never-expose' } };
 
+test('only the Agent route streams past the cumulative native response limit', async () => {
+  const data = 'x'.repeat(65536);
+  for (const route of ['agent', 'chat']) {
+    const b = bridge();
+    const response = b.fetcher('/api/model-connections/openai/' + route, { method: 'POST' });
+    b.emit(headers);
+    const reader = (await response).body.getReader();
+    for (let i = 0; i < 128; i++) {
+      b.emit({ type: 'chunk', data });
+      assert.equal((await reader.read()).value.byteLength, data.length);
+    }
+    b.emit({ type: 'chunk', data: 'end' });
+    if (route === 'chat') await assert.rejects(reader.read(), /超过大小限制/);
+    else {
+      assert.equal((await reader.read()).value.byteLength, 3);
+      b.emit({ type: 'end' });
+      assert.equal((await reader.read()).done, true);
+    }
+  }
+});
+
 test('new built-in providers use native fixed chat routes without acquiring agent or OAuth routes', async () => {
   for (const provider of ['deepseek', 'glm', 'kimi']) {
     const b = bridge();
