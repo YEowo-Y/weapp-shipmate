@@ -138,7 +138,33 @@ test('provider authentication, permission, rate and availability failures have s
     assert.ok(!events.some(event => event.type === 'finish'));
   }
 });
-test('total timeout and stop reach native tool and abort without a success finish', async () => {
+test('only real Agent progress refreshes the broker deadline, including the transition back from a tool', async t => {
+  const schedule = globalThis.setTimeout;
+  let timer, requests = 0;
+  const events = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    const handle = schedule(callback, ms, ...args);
+    if (ms === 119876) {
+      timer = handle;
+      t.mock.method(timer, 'refresh');
+    }
+    return handle;
+  });
+  const [start, delta, end, finish] = textEvents('检查结果');
+  await runStream({
+    timeoutMs: 119876,
+    fetchImpl: async () => response(++requests === 1 ? toolEvents() : [start, delta, { ...delta, delta: '  ' }, end, finish]),
+    onEvent(event) { events.push([event.type, timer.refresh.mock.callCount()]); },
+  });
+  const refreshes = type => events.find(([name]) => name === type)[1];
+  assert.equal(refreshes('start'), 0);
+  assert.ok(refreshes('tool-input-available') > 0);
+  assert.ok(refreshes('tool-output-available') > refreshes('tool-input-available'));
+  assert.ok(refreshes('text-delta') > refreshes('tool-output-available'));
+  assert.equal(refreshes('finish'), refreshes('text-delta'));
+});
+
+test('idle timeout and stop reach native tool and abort without a success finish', async () => {
   for (const stop of [false, true]) {
     const controller = new AbortController(); let nativeSignal;
     const events = await run({ signal: controller.signal, timeoutMs: 25, fetchImpl: async () => response(toolEvents()), projectToolRunner: async ({ signal }) => { nativeSignal = signal; if (stop) controller.abort(); return new Promise(() => {}); } });
