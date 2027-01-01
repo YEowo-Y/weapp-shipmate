@@ -44,6 +44,35 @@ test('agent stop prevents late tool callbacks', async () => {
   assert.deepEqual(seen, ['tool-input-start']);
 });
 
+test('long streamed answers and many steps survive display, storage and restoration', async () => {
+  const events = [...start], received = [], calls = [], parts = [];
+  const delta = '中文🙂'.repeat(10000);
+  for (let n = 0; n < 55; n++) {
+    events.push(...text('text-' + n, delta), ...tool('tool-' + n), { type: 'finish-step' }, { type: 'start-step' });
+  }
+  events.push(...text('final', '完成'), ...end);
+  await read(events, (chunk, { textId }) => {
+    received.push(chunk);
+    parts.push({ type: 'text', text: chunk, textId });
+  }, event => {
+    if (event.type === 'tool-output-available') {
+      calls.push(event.toolCallId);
+      parts.push({ type: 'tool', tool: { name: 'project_read', kind: 'project', toolCallId: event.toolCallId,
+        parameters: { kind: 'check', query: '' }, state: 'success' }, result: event.output });
+    }
+  });
+  assert.equal(calls.length, 55);
+  const answer = received.join('');
+  assert.ok(answer === delta.repeat(55) + '完成');
+  const message = { id: 'a1', role: 'assistant', text: answer, status: 'complete',
+    live: { providerId: 'openai', model: 'test', messages: [] }, parts };
+  const snapshot = { version: 1, sessionSequence: 1, currentSessionId: 's1', sessions: [{ id: 's1', title: '项目', draft: '', messages: [message] }] };
+  const restored = normalizeSessionSnapshot(normalizeSessionSnapshot(snapshot), { restore: true }).sessions[0].messages[0];
+  assert.ok(restored.text === answer);
+  assert.deepEqual(restored.parts.filter(part => part.type === 'tool').map(part => part.tool.toolCallId), calls);
+  assert.ok(restored.parts.filter(part => part.type === 'text').map(part => part.text).join('') === answer);
+});
+
 test('restart retains completed project tools, stops pending ones and strips all grants', () => {
   const done = { type: 'tool', tool: { kind: 'project', name: 'project_read', toolCallId: 'tool1', state: 'success', label: '检查项目', parameters: { kind: 'check', query: '' } }, result };
   const pending = { type: 'tool', tool: { kind: 'project', name: 'project_read', toolCallId: 'tool2', state: 'running', label: '准备工具' } };
