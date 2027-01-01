@@ -16,6 +16,7 @@ pub enum DesktopError {
     RuntimeUnavailable(Cow<'static, str>),
     Database(Cow<'static, str>),
     Io(Cow<'static, str>),
+    ToolRejected(Cow<'static, str>),
     StateUnavailable(Cow<'static, str>),
     Conflict(Cow<'static, str>),
     TaskAborted(Cow<'static, str>),
@@ -29,6 +30,7 @@ impl DesktopError {
             Self::RuntimeUnavailable(_) => "runtime_unavailable",
             Self::Database(_) => "database",
             Self::Io(_) => "io",
+            Self::ToolRejected(_) => "tool_rejected",
             Self::StateUnavailable(_) => "state_unavailable",
             Self::Conflict(_) => "conflict",
             Self::TaskAborted(_) => "task_aborted",
@@ -42,6 +44,7 @@ impl DesktopError {
             | Self::RuntimeUnavailable(msg)
             | Self::Database(msg)
             | Self::Io(msg)
+            | Self::ToolRejected(msg)
             | Self::StateUnavailable(msg)
             | Self::Conflict(msg)
             | Self::TaskAborted(msg) => msg.as_ref(),
@@ -55,6 +58,7 @@ impl DesktopError {
             | Self::RuntimeUnavailable(msg)
             | Self::Database(msg)
             | Self::Io(msg)
+            | Self::ToolRejected(msg)
             | Self::StateUnavailable(msg)
             | Self::Conflict(msg)
             | Self::TaskAborted(msg) => msg.into_owned(),
@@ -84,6 +88,14 @@ impl DesktopError {
 
     pub fn io(message: impl Into<Cow<'static, str>>) -> Self {
         Self::Io(message.into())
+    }
+
+    /// Only classify a verified per-operation failure, never a transport or storage error.
+    pub(crate) fn into_tool_rejection(self) -> Self {
+        match self {
+            Self::Io(message) | Self::Validation(message) => Self::ToolRejected(message),
+            other => other,
+        }
     }
 
     pub fn state_unavailable(
