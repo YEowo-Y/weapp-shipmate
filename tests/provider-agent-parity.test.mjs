@@ -161,9 +161,9 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
   });
 
   test(`${providerId}: private desktop bridge routes catalog, consent, tool execution and recovery`, async t => {
-    const frames = [], channels = new Map(); let requests = 0, calls = 0, identity;
+    const frames = [], channels = new Map(); let requests = 0, calls = 0, identity, blank = false;
     const bridge = await createDesktopBridge({ emit: frame => { frames.push(frame); channels.get(frame.id)?.onmessage(frame); }, brokerOptions: {
-      fetchImpl: async url => url === fixture.endpoint ? response(fixture.stream(++requests === 1 ? { input } : {})) : Response.json(fixture.catalog),
+      fetchImpl: async url => url === fixture.endpoint ? response(fixture.stream(blank ? { text: '   ' } : ++requests === 1 ? { input } : {})) : Response.json(fixture.catalog),
       projectToolRunner: async args => { calls++; identity = args.requestId; return output; },
     } });
     t.after(() => bridge.close());
@@ -181,6 +181,14 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     assert.equal(denied.status, 400); assert.equal(requests, 0); assert.equal(calls, 0);
     const result = await request(`/api/model-connections/${providerId}/agent`, body(fixture.model), csrf);
     assert.equal(result.status, 200); assert.equal(calls, 1); assert.equal(identity, result.id);
+    assert.ok(frames.some(frame => frame.id === result.id && frame.type === 'chunk' && frame.agentProgress === true));
+    assert.ok(frames.filter(frame => frame.agentProgress).every(frame => frame.id === result.id));
+    assert.ok(!result.data.includes('agentProgress'));
+    blank = true;
+    const silent = await request(`/api/model-connections/${providerId}/agent`, body(fixture.model), csrf);
+    blank = false;
+    assert.match(silent.data, /"type":"text-delta"/);
+    assert.ok(!frames.some(frame => frame.id === silent.id && frame.agentProgress));
     assert.match(result.data, /"type":"tool-output-available"/); assert.match(result.data, /"type":"finish"/);
     const fresh = await request(`/api/model-connections/${providerId}/agent`, body(fixture.model), csrf);
     assert.equal(fresh.status, 200); assert.match(fresh.data, /"type":"finish"/);
