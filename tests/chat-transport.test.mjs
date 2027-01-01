@@ -82,6 +82,33 @@ test('abort cancels a stalled read and suppresses additional text', async () => 
   assert.equal(cancelled, true);
 });
 
+test('Agent output renews the idle window without scheduling a timer per delta', async t => {
+  let now = 0, tick, release;
+  t.mock.method(performance, 'now', () => now);
+  const waits = [], delivered = new Promise(resolve => { release = resolve; });
+  const agent = { projectId: 'p', sessionId: 's', allowRead: true, shareResults: false };
+  const frames = [parts[0], { type: 'start-step' }, parts[1], ...Array(500).fill(parts[2]), { ...parts[2], delta: ' ' }];
+  const stalled = new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(serialize(frames)));
+  } }), { headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' } });
+  let count = 0;
+  const pending = streamChat({ ...args, agent, onDelta(delta) {
+    if (delta === ' ') release();
+    else if (++count === 500) now = 125000;
+  } }, {
+    fetcher: fetcherFor(() => { now = 100000; return stalled; }),
+    setTimer(fn, ms) { tick = fn; waits.push(ms); return waits.length; },
+    clearTimer() {},
+  });
+  const rejected = assert.rejects(pending, /超时/);
+  await delivered;
+  assert.deepEqual(waits, [130000]);
+  now = 130000; tick();
+  assert.deepEqual(waits, [130000, 100000], 'whitespace and metadata cannot keep the run alive');
+  now = 230000; tick();
+  await rejected;
+});
+
 test('total timeout settles even if a fetch ignores abort', async () => {
   let timeout, cleared = 0, signal;
   const pending = streamChat(args, { fetcher: async (_url, options) => {
