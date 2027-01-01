@@ -169,6 +169,73 @@ test('cancellation, revoked permission or invalid results stop the remaining bat
   }
 });
 
+test('a rejected read leaves the rest of its validated batch useful without a paid follow-up', async () => {
+  for (const shareResults of [false, true]) {
+    for (const rejected of [['check'], ['guide'], ['explain'], ['check', 'guide'], ['check', 'guide', 'explain']]) {
+      const calls = [], visible = [];
+      let requests = 0;
+      const stream = await runStream({
+        fetchImpl: async () => { requests++; return response(batch(check, guide, explain)); },
+        projectToolRunner: async ({ input }) => {
+          calls.push(input.kind);
+          if (rejected.includes(input.kind)) throw Object.assign(new Error('PRIVATE_PATH'), { code: 'tool_rejected' });
+          return { ...output, kind: input.kind, scopeComplete: null };
+        },
+      }, { ...body, agent: { ...body.agent, shareResults } });
+      assert.deepEqual(calls, ['check', 'guide', 'explain']);
+      assert.equal(requests, 1);
+      assert.ok(!stream.includes('PRIVATE_PATH') && !stream.includes('"type":"finish"'));
+      await assert.rejects(readAgentStream(new Response(stream).body, new AbortController().signal, assert.fail, event => {
+        if (event.type === 'tool-input-available') visible.push(event.input.kind);
+        if (event.type === 'tool-output-error') visible.push('failed');
+        if (event.type === 'tool-output-available') visible.push('saved');
+      }), rejected.length === 3 ? /本地项目工具未完成/ : /部分.*未完成.*本机/);
+      assert.deepEqual(visible, calls.flatMap(kind => [kind, rejected.includes(kind) ? 'failed' : 'saved']));
+    }
+  }
+});
+
+test('recovery never skips a stop or turns a terminal fault into a recoverable one', async () => {
+  for (const reason of ['user', 'not_authorized', 'tool_timeout', 'busy', 'invalid_request', 'tool_failed', 'canceled', 'unknown']) {
+    const controller = new AbortController(), calls = [];
+    let requests = 0;
+    const stream = await runStream({
+      signal: controller.signal,
+      fetchImpl: async () => { requests++; return response(batch(check, guide, explain)); },
+      onEvent(event) { if (reason === 'user' && event.type === 'tool-output-error') controller.abort(); },
+      projectToolRunner: async ({ input }) => {
+        calls.push(input.kind);
+        throw Object.assign(new Error('PRIVATE_PATH'), { code: input.kind === 'check' ? 'tool_rejected' : reason });
+      },
+    });
+    assert.deepEqual(calls, reason === 'user' ? ['check'] : ['check', 'guide']);
+    assert.equal(requests, 1);
+    assert.ok(!stream.includes('PRIVATE_PATH') && !stream.includes('"type":"finish"'));
+    if (reason === 'user') assert.match(stream, /已停止/);
+    if (reason === 'not_authorized') assert.match(stream, /授权已失效/);
+  }
+});
+
+test('a normal empty post-tool reply receives one private-safe local receipt, even after a preamble', async () => {
+  for (const final of [[complete], textEvents('   '), textEvents('模型已说明。'), textEvents('未结束').slice(0, -1)]) {
+    const text = [];
+    let requests = 0;
+    const stream = await runStream({
+      fetchImpl: async () => response(++requests === 1
+        ? [...textEvents('我先检查。').slice(0, -1), ...toolEvents().map(event => ({ ...event, output_index: 1 }))]
+        : final),
+    });
+    const read = readAgentStream(new Response(stream).body, new AbortController().signal, delta => text.push(delta), () => {});
+    if (final.at(-1) !== complete) await assert.rejects(read);
+    else await read;
+    const answer = text.join('');
+    assert.equal(requests, 2);
+    assert.ok(answer.startsWith('我先检查。'));
+    assert.equal(answer.includes('本机提示'), !answer.includes('模型已说明') && !answer.includes('未结束'));
+    assert.doesNotMatch(answer, /SECRET_LOCAL_SUMMARY|artifact-1|run-1/);
+  }
+});
+
 test('new observations allow a recheck and further work but repeated cycles still end in a summary', async () => {
   for (const shareResults of [false, true]) {
     for (const sequence of [[check, guide, check, explain], [check, guide, check, guide]]) {
@@ -273,6 +340,25 @@ test('provider authentication, permission, rate and availability failures have s
     assert.ok(!events.some(event => event.type === 'finish'));
   }
 });
+test('settled rejections advance the broker and UI idle clocks, terminal failures do not', async () => {
+  const { readAgentStream: read } = await import('../desktop/src/shared/agent-message-stream.js');
+  const progress = [], broker = [], ui = [];
+  const stream = await runStream({
+    fetchImpl: async () => response(batch(check, guide, explain)),
+    projectToolRunner: async ({ input }) => {
+      throw Object.assign(new Error('private'), { code: input.kind === 'explain' ? 'not_authorized' : 'tool_rejected' });
+    },
+    onProgress(id) { progress.push(id); },
+    onEvent(event) { if (event.type === 'tool-output-error') broker.push(progress.length); },
+  });
+  let ticks = 0;
+  await assert.rejects(read(new Response(stream).body, new AbortController().signal, assert.fail,
+    event => { if (event.type === 'tool-output-error') ui.push(ticks); },
+    message => { throw new Error(message); }, () => {}, () => { ticks++; }), /授权已失效/);
+  assert.deepEqual(broker, [4, 5, 5]); // Three completed inputs, then two recoverable errors.
+  assert.deepEqual(ui, broker);
+});
+
 test('only real Agent progress refreshes the broker deadline, including the transition back from a tool', async t => {
   const schedule = globalThis.setTimeout;
   let timer, requests = 0;
