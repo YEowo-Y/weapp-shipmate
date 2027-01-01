@@ -21,9 +21,9 @@ export function parseUIMessagePayload(payload, malformed) {
 /**
  * @param {ReadableStream<Uint8Array>} body
  * @param {{ signal: AbortSignal; onData: (payload: string) => boolean | void; fail: (message: string) => never;
- *   checkAbort: (signal: AbortSignal) => void; label?: string }} options
+ *   checkAbort: (signal: AbortSignal) => void; label?: string; maxBytes?: number }} options
  */
-export async function readUIMessageStream(body, { signal, onData, fail, checkAbort, label = '回复' }) {
+export async function readUIMessageStream(body, { signal, onData, fail, checkAbort, label = '回复', maxBytes = 2 * 1024 * 1024 }) {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   /** @type {string[]} */
@@ -61,7 +61,7 @@ export async function readUIMessageStream(body, { signal, onData, fail, checkAbo
       checkAbort(signal);
       if (chunk.done) { buffer += decoder.decode(); lines(true); break; }
       bytes += chunk.value.byteLength;
-      if (bytes > 2 * 1024 * 1024) fail(`${label}数据超出大小限制。`);
+      if (bytes > maxBytes) fail(`${label}数据超出大小限制。`);
       buffer += decoder.decode(chunk.value, { stream: true });
       lines();
       if (buffer.length > 131072) malformed();

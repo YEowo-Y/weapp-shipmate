@@ -35,7 +35,7 @@ export function mountAgentTools(composer: HTMLElement, isBusy: () => boolean) {
   const read = checkbox('desktop-agent-read', '允许读取当前项目', '允许模型调用只读工具。关闭时继续普通文本对话。');
   const share = checkbox('desktop-agent-share', '允许发送筛选后的结果摘要', '模型可接收问题摘要与规则来源；不发送项目目录、原始代码或完整报告。不勾选时，模型仅知道报告已保存在本机。');
   share.input.setAttribute('aria-describedby', 'desktop-agent-scope');
-  const limits = element('p', '每次最多 3 个模型步骤、2 次工具调用。可随时停止；切换会话、项目、服务商或重启后，需要重新开启。');
+  const limits = element('p', '助手会按需连续调用工具，每轮最长 120 秒，可随时停止。切换会话、项目、服务商或重启后，需要重新开启。');
   const done = createActionButton(document, '完成'); done.id = 'desktop-agent-done';
   body.append(note, scope, read.row, share.row, limits, done); dialog.append(header, body); document.body.append(dialog);
   let disposed = false;

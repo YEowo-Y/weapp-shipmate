@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers';
 import { runGuide as coreGuide } from '../src/guide.mjs';
 import { mountConversation } from '../desktop/design-previews/conversation.js';
+import { createChatContext } from '../desktop/design-previews/chat-context.js';
+import { normalizeSessionSnapshot } from '../desktop/design-previews/session-store.js';
 import { createMessage } from '../desktop/design-previews/components/message.js';
 import { createDemoResult } from '../desktop/design-previews/demo-result.js';
 
@@ -492,6 +494,45 @@ test('live text branches exclude demo, references and later turns; retry uses or
   assert.equal(requests[3].model, 'model-a');
   assert.deepEqual(requests[3].messages.map(message => message.content), ['Edited']);
   app.view.destroy();
+});
+
+test('a long Agent answer stays local in full and the next question keeps useful recent context', async () => {
+  const model = { providerId: 'openai', model: 'model-a', label: 'Model A' };
+  for (const answer of ['汉'.repeat(20000), '字'.repeat(24000), '🙂'.repeat(1050000)]) {
+    const context = createChatContext(), requests = [];
+    const app = harness([], { transport: async args => {
+      requests.push(context.prepare(args));
+      args.onDelta(requests.length === 1 ? answer + '最后的结论' : '补充说明');
+    } });
+    app.view.setModelSelection(model);
+    app.input.value = '原始目标'; app.view.submit(); await flushLive();
+    context.select({ id: 's1' });
+    const selected = '附件'.repeat(4000);
+    context.add({ id: 'r', title: '保留参考资料', kind: 'report', text: selected, bytes: 24000 });
+    app.input.value = '继续解释'; app.view.submit(); await flushLive();
+    const messages = app.view.getMessages();
+    assert.equal(requests.length, 2);
+    const sent = requests[1].messages;
+    assert.equal(sent.at(-1).content, '继续解释');
+    assert.ok(sent.at(-2).content.includes(selected));
+    assert.equal(sent.at(-3).role, 'assistant');
+    assert.ok(sent.at(-3).content.endsWith('最后的结论') && sent.at(-3).content.isWellFormed());
+    assert.equal(sent.at(-4).content, '原始目标');
+    assert.ok(Buffer.byteLength(JSON.stringify({ model: model.model, messages: sent })) < 65536);
+    assert.ok(messages.some(item => item.branchNote?.includes('历史')));
+    const snapshot = { version: 1, sessionSequence: 1, currentSessionId: 's1', sessions: [{ id: 's1', title: '项目', draft: '', messages }] };
+    const restored = normalizeSessionSnapshot(snapshot, { restore: true }).sessions[0].messages;
+    assert.ok(restored[1].text === answer + '最后的结论');
+    assert.equal(restored.at(-1).text, '补充说明');
+    if (answer.startsWith('汉')) {
+      app.action('edit', restored[2].id);
+      app.input.value = '继续解释'.repeat(800); app.view.submit(); await flushLive();
+      const edited = app.view.getMessages().slice(-2);
+      assert.match(edited[0].branchNote, /原版本已保留/);
+      assert.equal(edited.filter(item => item.branchNote?.includes('历史')).length, 1);
+    }
+    app.view.destroy();
+  }
 });
 
 test('editing a real message obeys current model selection including returning to demo', async () => {

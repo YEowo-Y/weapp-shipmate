@@ -71,7 +71,21 @@ test('restoring plain and empty-part messages still stops interrupted responses 
   assert.equal(messages[1].status, 'streaming');
 });
 
-test('project call limits apply independently to each message across interleaved text', () => {
+test('only live assistant replies lift per-field and part-count limits within the snapshot budget', () => {
+  const value = snapshot();
+  const text = 'a'.repeat(2 * 1024 * 1024 + 1);
+  const parts = [{ type: 'text', text }, ...Array.from({ length: 4000 }, () => ({ type: 'text', text: 'b' }))];
+  const reply = { id: 'long-reply', role: 'assistant', text: text + 'b'.repeat(4000), parts,
+    live: { providerId: 'openai', model: 'fixture', messages: [] } };
+  value.sessions[0].messages.push(reply);
+  const saved = normalizeSessionSnapshot(value).sessions[0].messages.at(-1);
+  assert.ok(saved.parts[0].text === text && saved.parts.length === 4001);
+  assert.throws(() => normalizeSessionSnapshot(value, { maxBytes: 1024 }), code('limit'));
+  reply.role = 'user'; reply.text = ''; reply.parts = parts.slice(0, 1);
+  assert.throws(() => normalizeSessionSnapshot(value), code('limit'));
+});
+
+test('project call IDs stay unique per message across interleaved text and long runs', () => {
   const value = snapshot();
   const call = toolCallId => ({ type: 'tool', tool: { kind: 'project', name: 'project_read', toolCallId, state: 'running' } });
   const parts = [call('a'), { type: 'text', text: '进度' }, call('b')];
@@ -81,6 +95,8 @@ test('project call limits apply independently to each message across interleaved
   messages[2].parts.push(call('a'));
   assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
   messages[2].parts = [call('a'), call('b'), call('c')];
+  assert.deepEqual(normalizeSessionSnapshot(value), value);
+  messages[2].parts.push(call('b'));
   assert.throws(() => normalizeSessionSnapshot(value), code('invalid'));
 });
 
