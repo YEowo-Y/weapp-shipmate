@@ -1406,24 +1406,32 @@ async fn run_internal_guarded(
         let (mut run, directory, _) = store.access(&app, |c| {
             begin(c, project_id, kind, run_id, subject, version)
         })?;
-        let prepared =
-            (|| {
-                if let Some((request_id, session_id, tool_call_id)) = linkage {
-                    run.agent_request_id = Some(request_id);
-                    run.session_id = Some(session_id);
-                    run.tool_call_id = Some(tool_call_id);
-                }
-                let (input, include_preflight_evidence) = store.access(&app, |c| {
-                    prepare_run_input(c, &mut run, &query, user_directed)
+        let prepared = (|| {
+            if let Some((request_id, session_id, tool_call_id)) = linkage {
+                run.agent_request_id = Some(request_id);
+                run.session_id = Some(session_id);
+                run.tool_call_id = Some(tool_call_id);
+            }
+            let (input, include_preflight_evidence) = store.access(&app, |c| {
+                prepare_run_input(c, &mut run, &query, user_directed)
+            })?;
+            if run.kind == "check" {
+                crate::tool_runner::directory(
+                    directory
+                        .as_deref()
+                        .ok_or_else(|| crate::error::DesktopError::validation("项目目录缺失。"))?,
+                )
+                .map_err(|error| {
+                    if run.agent_request_id.is_some() {
+                        error.into_tool_rejection()
+                    } else {
+                        error
+                    }
                 })?;
-                if run.kind == "check" {
-                    crate::tool_runner::directory(directory.as_deref().ok_or_else(|| {
-                        crate::error::DesktopError::validation("项目目录缺失。")
-                    })?)?;
-                }
-                let command = crate::runtime::node_command(&app, "src/project-tool.mjs", false)?;
-                Ok::<_, crate::error::DesktopError>((command, input, include_preflight_evidence))
-            })();
+            }
+            let command = crate::runtime::node_command(&app, "src/project-tool.mjs", false)?;
+            Ok::<_, crate::error::DesktopError>((command, input, include_preflight_evidence))
+        })();
         let (command, input, include_preflight_evidence) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -2303,6 +2311,30 @@ mod tests {
         assert_eq!(s.artifacts[0]["projectRevision"], 1);
         assert!(s.artifacts[0].get("markdown").is_none());
     }
+    #[test]
+    fn tool_rejection_is_recoverable_only_if_the_failure_was_recorded() {
+        use crate::tool_runner::ToolFailure;
+
+        let f = Fixture::new();
+        let mut c = open_database(&f.path).unwrap();
+        let failures = Mutex::new(BTreeMap::new());
+        for (id, read_only, code) in [
+            ("recorded", false, "tool_rejected"),
+            ("unrecorded", true, "tool_failed"),
+        ] {
+            let run = start(&mut c, None, id);
+            c.pragma_update(None, "query_only", read_only).unwrap();
+            let error = crate::error::DesktopError::io("本地单项失败").into_tool_rejection();
+            let result = finish_recoverable(&mut c, run, Err(error.into()), &failures);
+            assert_eq!(ToolFailure::from(result.unwrap_err()).code(), code);
+        }
+        let stored = snapshot(&c).unwrap().runs;
+        let run = stored.iter().find(|run| run.id == "recorded").unwrap();
+        assert_eq!(run.state, "failed");
+        assert_eq!(run.error.as_deref(), Some("本地单项失败"));
+        assert!(failures.lock().unwrap().contains_key("unrecorded"));
+    }
+
     #[test]
     fn failed_and_canceled_runs_preserve_previous_artifacts() {
         let f = Fixture::new();

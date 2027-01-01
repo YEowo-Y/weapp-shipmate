@@ -56,6 +56,20 @@ test('agent no-tool answer completes but failed tool cannot become successful', 
   await assert.rejects(read([...start, ...tool().slice(0, 3), { type: 'tool-output-error', toolCallId: 'tool1', errorText: '项目忙碌，请重试' }, ...end]), /未完成/);
 });
 
+test('the local tool receipt requires a confirmed normal ending and never follows cancellation', async () => {
+  const run = [...start, ...tool(), { type: 'finish-step' }];
+  for (const tail of [[{ type: 'finish', finishReason: 'stop' }], [{ type: 'finish' }, '[DONE]'],
+    [{ type: 'finish', finishReason: 'length' }, '[DONE]'], [{ type: 'abort' }], [{ type: 'error', errorText: '请求失败' }]]) {
+    const deltas = [];
+    await assert.rejects(read([...run, ...tail], chunk => deltas.push(chunk)));
+    assert.deepEqual(deltas, []);
+  }
+  const controller = new AbortController();
+  await assert.rejects(read([...start, ...tool(), ...end], assert.fail, event => {
+    if (event.type === 'tool-output-available') controller.abort();
+  }, controller.signal), { name: 'AbortError' });
+});
+
 test('agent stop prevents late tool callbacks', async () => {
   const controller = new AbortController(), seen = [];
   await assert.rejects(read([...start, ...tool(), ...end], () => {}, event => { seen.push(event.type); controller.abort(); }, controller.signal), { name: 'AbortError' });

@@ -36,7 +36,7 @@ export function createAgentToolRpc(emit, { timeoutMs = 35_000 } = {}) {
       const entry = pending.get(message.id);
       if (entry) {
         if (message.ok === true && validateAgentResult(message.result).ok) entry.finish(null, message.result);
-        else entry.finish(unavailable(message.errorCode));
+        else entry.finish(unavailable(message.ok === false && !Object.hasOwn(message, 'result') ? message.errorCode : undefined));
       }
       return true;
     },

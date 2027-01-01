@@ -13,8 +13,12 @@ export function agentTaskKey(input) {
 
 // Use the same content-bearing events for the broker and the desktop idle clock.
 // Upstream keep-alives, status frames and empty deltas must not extend a run.
-/** @param {{type?: unknown; delta?: unknown; inputTextDelta?: unknown}} event */
+/** @param {{type?: unknown; delta?: unknown; inputTextDelta?: unknown; toolMetadata?: unknown}} event */
 export function isAgentProgress(event) {
+  if (event.type === 'tool-output-error') {
+    const meta = event.toolMetadata;
+    return !!meta && typeof meta === 'object' && 'continueBatch' in meta && meta.continueBatch === true;
+  }
   if (event.type === 'tool-input-available' || event.type === 'tool-output-available') return true;
   const delta = event.type === 'text-delta' ? event.delta : event.type === 'tool-input-delta' ? event.inputTextDelta : null;
   return typeof delta === 'string' && /\S/.test(delta);

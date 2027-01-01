@@ -93,11 +93,46 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     if (providerId === 'anthropic') assert.equal(requests[0].tool_choice?.disable_parallel_tool_use, undefined);
   });
 
-  test(`${providerId}: one step can return independent project tools in a single model follow-up`, async () => {
+  function pair() {
     const frames = fixture.stream({ input });
     const other = { kind: 'guide', query: '' };
     if (providerId === 'google') frames[0].candidates[0].content.parts.push({ functionCall: { id: 'tool-2', name: 'project_read', args: other } });
     else frames.splice(4, 0, ...fixture.stream({ input: other, callId: 'tool-2' }).slice(1, 4).map(event => ({ ...event, index: 1 })));
+    return frames;
+  }
+
+  test(`${providerId}: a local rejection never resends the batch or its diagnostics`, async () => {
+    const calls = [], visible = [];
+    let requests = 0;
+    const result = await run(providerId, {
+      fetchImpl: async () => { requests++; return response(pair(), true); },
+      projectToolRunner: async ({ input }) => {
+        calls.push(input.kind);
+        if (input.kind === 'check') throw Object.assign(new Error('PRIVATE_PATH'), { code: 'tool_rejected' });
+        return { ...output, kind: input.kind, scopeComplete: null };
+      },
+    });
+    assert.equal(requests, 1);
+    assert.deepEqual(calls, ['check', 'guide']);
+    assert.ok(!result.stream.includes('PRIVATE_PATH'));
+    await assert.rejects(readAgentStream(new Response(result.stream).body, new AbortController().signal, assert.fail, event => {
+      if (event.type.startsWith('tool-output')) visible.push(event.type);
+    }), /部分工具未完成/);
+    assert.deepEqual(visible, ['tool-output-error', 'tool-output-available']);
+  });
+
+  test(`${providerId}: empty final text after a valid tool produces only a local receipt`, async () => {
+    let requests = 0;
+    const result = await run(providerId, { fetchImpl: async () => response(fixture.stream(++requests === 1 ? { input } : { text: '  ' })) });
+    const text = [];
+    await readAgentStream(new Response(result.stream).body, new AbortController().signal, delta => text.push(delta), () => {});
+    assert.equal(requests, 2);
+    assert.match(text.join('').trim(), /^本机提示/);
+    assert.doesNotMatch(text.join(''), /LOCAL_ONLY_SUMMARY|run-1|artifact-1/);
+  });
+
+  test(`${providerId}: one step can return independent project tools in a single model follow-up`, async () => {
+    const frames = pair();
     const requests = [], executed = [], tools = [];
     const result = await run(providerId, {
       fetchImpl: async (_, init) => {
