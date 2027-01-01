@@ -1,8 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createChatContext } from '../desktop/design-previews/chat-context.js';
+import { createChatContext, fitChatHistory } from '../desktop/design-previews/chat-context.js';
 const request = () => ({ model: 'example', messages: [{ role: 'user', content: 'question' }] });
 const item = { id: 'report:r1', kind: 'report', title: 'Report', text: 'selected contents', bytes: 17 };
+test('oversized replies keep the longest recent suffix allowed by both transport limits', () => {
+  const question = { role: 'user', content: '检查项目' }, required = request().messages;
+  const marker = '[前文省略] ';
+  for (const content of ['x'.repeat(32769), '中'.repeat(32769), '🎁'.repeat(23000), '中\n"\\🙂\t'.repeat(5400)]) {
+    const reply = { role: 'assistant', content };
+    const history = [question, reply];
+    const fitted = fitChatHistory(history, required, 'example');
+    const retained = fitted[1].content;
+    assert.equal(fitted[0], question);
+    assert.equal(reply.content, content);
+    assert.ok(retained.startsWith(marker) && retained.isWellFormed());
+    assert.ok(content.endsWith(retained.slice(marker.length)));
+    const bytes = tail => Buffer.byteLength(JSON.stringify({ model: 'example', messages: [question, { role: 'assistant', content: tail }, ...required] }));
+    assert.ok(retained.length <= 32768 && bytes(retained) <= 65536 - 256);
+    const omitted = content.slice(0, content.length - retained.length + marker.length);
+    const longer = marker + [...omitted].at(-1) + retained.slice(marker.length);
+    assert.ok(longer.length > 32768 || bytes(longer) > 65536 - 256);
+  }
+});
+
+test('history fitting preserves the latest full user turn and never substitutes just an omission marker', () => {
+  const history = [{ role: 'user', content: '解释' }, { role: 'assistant', content: '好' }];
+  assert.equal(fitChatHistory(history, request().messages, 'example'), history);
+  const required = request().messages;
+  const minimal = { role: 'assistant', content: '[前文省略] ' };
+  const bytes = Buffer.byteLength(JSON.stringify({ model: 'example', messages: [history[0], minimal, ...required] }));
+  required[0].content += '中'.repeat(Math.floor((65536 - 256 - bytes) / 3));
+  const original = required[0].content;
+  const large = [history[0], { role: 'assistant', content: '中'.repeat(30000) }];
+  const fitted = fitChatHistory(large, required, 'example');
+  assert.deepEqual(fitted, []);
+  assert.equal(required[0].content, original);
+});
+
 test('explicit context is isolated by project/session and never mutates persisted messages', () => {
   const context = createChatContext(); context.select({ id: 's1', projectId: 'p1' }); context.add(item);
   const original = request(), sent = context.prepare(original);
