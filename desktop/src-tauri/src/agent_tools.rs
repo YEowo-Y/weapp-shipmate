@@ -292,7 +292,7 @@ fn claim(grant: &mut Grant, tool_call_id: &str) -> Result<(), &'static str> {
     if grant.active.is_some() {
         return Err("busy");
     }
-    if grant.calls.len() >= 2 || !grant.calls.insert(tool_call_id.to_owned()) {
+    if !grant.calls.insert(tool_call_id.to_owned()) {
         return Err("invalid_request");
     }
     Ok(())
@@ -457,18 +457,20 @@ mod tests {
         assert!(permission(Some(&body.to_string())).is_err());
     }
     #[test]
-    fn duplicate_parallel_expired_and_excess_calls_fail() {
+    fn grant_allows_sequential_calls_but_rejects_duplicates_overlap_and_expiry() {
         let mut g = grant();
-        assert!(claim(&mut g, "a").is_ok());
-        assert!(claim(&mut g, "a").is_err());
+        assert_eq!(claim(&mut g, "a"), Ok(()));
+        assert_eq!(claim(&mut g, "a"), Err("invalid_request"));
         g.active = Some("run".into());
-        assert!(claim(&mut g, "b").is_err());
+        assert_eq!(claim(&mut g, "b"), Err("busy"));
         g.active = None;
-        assert!(claim(&mut g, "b").is_ok());
-        assert!(claim(&mut g, "c").is_err());
-        let mut g = grant();
+        for id in ["b", "c", "d", "e"] {
+            assert_eq!(claim(&mut g, id), Ok(()));
+        }
+        assert_eq!(claim(&mut g, "a"), Err("invalid_request"));
+        assert_eq!(claim(&mut g, "e"), Err("invalid_request"));
         g.created = Instant::now() - LIMIT;
-        assert!(claim(&mut g, "a").is_err());
+        assert_eq!(claim(&mut g, "f"), Err("not_authorized"));
     }
     #[test]
     fn cancellation_removes_capability_and_preserves_tombstone() {
