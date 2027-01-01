@@ -1,6 +1,7 @@
 // @ts-check
 /* global Headers, Response, ReadableStream, TextEncoder, DOMException */
 import { AGENT_PROVIDERS } from './agent-contract.js';
+import { startStreamTimeout } from './ui-message-stream.js';
 const BASE = '/api/model-connections';
 const ROUTE = /^\/api\/model-connections\/(openai|anthropic|google|deepseek|glm|kimi|openrouter|ollama|custom)\/(connect|refresh|disconnect|chat|verify)$/;
 const OAUTH = /^\/api\/model-connections\/openrouter\/oauth\/(start|cancel|complete)$/;
@@ -61,7 +62,7 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
         if (accepted) void requestCancel().then(onCancelResult).catch(() => {});
       };
       const cleanup = () => {
-        clearTimeout(timer);
+        timer.clear();
         signal?.removeEventListener('abort', abort);
         active.delete(abort);
         if (channel) channel.onmessage = () => {};
@@ -76,7 +77,7 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
         else reject(error);
       };
       const abort = () => fail(aborted());
-      const timer = setTimeout(() => fail(new Error('桌面模型服务响应超时，请重试。')), timeoutMs);
+      const timer = startStreamTimeout(() => fail(new Error('桌面模型服务响应超时，请重试。')), timeoutMs);
       active.add(abort);
       signal?.addEventListener('abort', abort, { once: true });
       try {
@@ -109,6 +110,7 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
             } else if (event.type === 'chunk' && hasHeaders && stream && 'data' in event && typeof event.data === 'string') {
               const bytes = new TextEncoder().encode(event.data);
               if (!agent) received += bytes.byteLength;
+              else if (bytes.byteLength) timer.refresh();
               if (received > 8 * 1024 * 1024) throw new Error('模型响应超过大小限制。');
               stream.enqueue(bytes);
             } else if (event.type === 'end' && hasHeaders && stream) {
