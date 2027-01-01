@@ -26,7 +26,7 @@ export function createAgentFixture(requests) {
       res.on('close', () => { if (!record.completed) record.aborted = true; });
       const event = value => res.write(`data: ${JSON.stringify(value)}\n\n`);
       const id = `p5-${++serial}`;
-      if (step.kind) {
+      if (step.kind || step.kinds) {
         let outputIndex = 0;
         if (step.progress) {
           const start = Date.now();
@@ -40,9 +40,12 @@ export function createAgentFixture(requests) {
           event({ type: 'response.output_item.done', output_index: outputIndex++, item: message });
           record.progressMs = Date.now() - start;
         }
-        const item = { type: 'function_call', id: `item-${id}`, call_id: id, name: 'project_read', arguments: JSON.stringify({ kind: step.kind, query: step.kind === 'explain' ? '诱导分享' : '' }) };
-        event({ type: 'response.output_item.added', output_index: outputIndex, item: { ...item, arguments: '' } });
-        event({ type: 'response.output_item.done', output_index: outputIndex, item: { ...item, status: 'completed' } });
+        for (const kind of step.kinds ?? [step.kind]) {
+          const call = step.kinds ? `${id}-${outputIndex}` : id;
+          const item = { type: 'function_call', id: `item-${call}`, call_id: call, name: 'project_read', arguments: JSON.stringify({ kind, query: kind === 'explain' ? '诱导分享' : '' }) };
+          event({ type: 'response.output_item.added', output_index: outputIndex, item: { ...item, arguments: '' } });
+          event({ type: 'response.output_item.done', output_index: outputIndex++, item: { ...item, status: 'completed' } });
+        }
       } else {
         event({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id } });
         for (let i = 0; i < (step.hold ? 300 : 1); i++) {

@@ -17,6 +17,24 @@ test('agent multi-step text and tools keep SDK IDs in arrival order', async () =
   assert.deepEqual(seen, [['t1', '先检查'], 'tool1', 'tool2', ['t2', '再说明']]);
 });
 
+test('one step tracks each input separately and never shows two native executions at once', async () => {
+  const a = tool('a'), b = tool('b');
+  b[2].input = { kind: 'guide', query: '' };
+  b[1].inputTextDelta = JSON.stringify(b[2].input);
+  b[3].output = { ...result, kind: 'guide', scopeComplete: null };
+  const calls = [...start, a[0], b[0], b[1], a[1], a[2], b[2]];
+  const visible = [];
+  await read([...calls, a[3], b[3], ...end], () => {}, event => {
+    if (event.type !== 'tool-input-delta') visible.push(event.toolCallId);
+  });
+  assert.deepEqual([...new Set(visible)], ['a', 'b']);
+  assert.equal(visible.lastIndexOf('a') < visible.indexOf('b'), true);
+  for (const tail of [[a[3]], [b[3], a[3]], [a[3], a[3]], [a[3], { ...b[3], output: result }]]) {
+    await assert.rejects(read([...calls, ...tail, ...end]), /格式|顺序/);
+  }
+  await assert.rejects(read([...calls, a[3], b[3], { type: 'finish-step' }, { type: 'start-step' }, ...a, ...end]), /格式|顺序/);
+});
+
 test('agent invalid, duplicate, late, incomplete and oversized tool events fail closed', async () => {
   const cases = [
     [...start, ...tool(), ...tool(), ...end],

@@ -1062,6 +1062,31 @@ process.exitCode = 1;
     assert.ok(await inspect('return [...document.querySelectorAll(".branch-note")].some(note => note.textContent.includes("历史"))'));
     assert.equal(await readLongAnswer(), longAnswer);
   });
+  await checked('One model step returns three authorized tools in order with three saved reports', async () => {
+    const before = artifactIds(await snapshot());
+    const kinds = ['check', 'guide', 'explain'];
+    const answer = '项目预检、上线清单和诱导分享说明已保存到本机。';
+    const calls = await runScenario('检查项目、生成上线清单，并解释拒因“诱导分享”。', [{ kinds }, { text: answer }]);
+    assert.equal(calls.length, 2);
+    const outputs = calls[1].input.filter(item => item.type === 'function_call_output');
+    const results = outputs.map(item => JSON.parse(item.output));
+    assert.deepEqual(results.map(result => result.kind), kinds);
+    assert.equal(new Set(outputs.map(item => item.call_id)).size, 3);
+    assert.deepEqual(artifactIds(await snapshot()).filter(id => !before.includes(id)), results.map(result => result.artifactId).sort());
+    assert.equal(await inspect('return document.querySelector("#desktopConversationStatus").dataset.state'), 'complete');
+    assert.ok((await text('#desktopMessages')).includes(answer));
+    assert.deepEqual((await toolCards()).slice(-3).map(card => card.state), ['success', 'success', 'success']);
+    assert.ok(await inspect(`const row = [...document.querySelectorAll(arguments[0])].at(-1);
+      if (!row || row.open) return false;
+      row.querySelector('summary').click();
+      return true;`, [threeToolTrace]), 'completed batch starts collapsed');
+    await until(() => inspect(`const row = [...document.querySelectorAll(arguments[0])].at(-1);
+      return [...row.querySelectorAll('[data-tool-state="success"] > summary')].filter(item => item.checkVisibility()).length === 3;`,
+      [threeToolTrace]), 'the batch expands into three completed results');
+    await inspect(`const row = [...document.querySelectorAll(arguments[0])].at(-1);
+      row.scrollIntoView({ block: "center", behavior: "instant" });`, [threeToolTrace]);
+    await screenshot('agent-batched-tools');
+  });
   await checked('Restart retains Agent tool parts and artifacts but revokes both permissions without automatic inference', async () => {
     const history = async () => ({
       tools: (await toolCards()).map(({ id, state, phase, settle, label }) => ({ id, state, phase, settle, label })),

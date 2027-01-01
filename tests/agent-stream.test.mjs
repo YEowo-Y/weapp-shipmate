@@ -51,7 +51,7 @@ test('SDK trial: one OpenAI provider + check tool executes once then returns sta
   }, projectToolRunner: async args => { tools++; assert.equal(args.requestId, 'request-1'); assert.deepEqual(args.input, { kind: 'check', query: '' }); return output; } });
   assert.equal(tools, 1); assert.equal(requests.length, 2);
   assert.equal(requests[0].url, 'https://api.openai.com/v1/responses');
-  assert.equal(requests[0].parallel_tool_calls, false); assert.equal(requests[0].store, false);
+  assert.equal(requests[0].parallel_tool_calls, undefined); assert.equal(requests[0].store, false);
   assert.equal(Object.hasOwn(requests[0], 'max_output_tokens'), false);
   assert.ok(events.some(event => event.type === 'tool-input-available'));
   assert.deepEqual(events.find(event => event.type === 'tool-output-available').output, output);
@@ -71,7 +71,142 @@ test('SDK completed check trial extends unchanged to guide and explain with expl
     assert.equal(events.find(event => event.type === 'tool-output-available').output.kind, kind);
   }
 });
-test('incomplete tool step and parallel calls never execute native work', async () => {
+const check = { kind: 'check', query: '' }, guide = { kind: 'guide', query: '' };
+const explain = { kind: 'explain', query: '诱导分享' };
+const batch = (...inputs) => [...inputs.flatMap((input, index) =>
+  toolEvents(input, 'batch-' + index).slice(0, -1).map(event => ({ ...event, output_index: index }))), complete];
+
+test('one OpenAI step schedules independent reads in order and returns every private receipt together', async () => {
+  const requests = [], calls = [], visible = [];
+  let active = 0, peak = 0;
+  const inputs = [check, guide, explain, { ...explain, query: '缺少备案' }];
+  const stream = await runStream({
+    fetchImpl: async (_, init) => {
+      requests.push(JSON.parse(init.body));
+      return response(requests.length === 1 ? batch(...inputs) : textEvents('已完成。'), true);
+    },
+    projectToolRunner: async ({ input }) => {
+      peak = Math.max(peak, ++active);
+      calls.push(input);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      active--;
+      return { ...output, kind: input.kind, scopeComplete: null };
+    },
+  });
+  assert.deepEqual(calls, inputs);
+  assert.equal(peak, 1);
+  assert.equal(requests.length, 2);
+  assert.ok(!JSON.stringify(requests[1]).includes(output.summary));
+  const results = requests[1].input.filter(item => item.type === 'function_call_output');
+  assert.deepEqual(results.map(item => item.call_id), inputs.map((_, i) => 'batch-' + i));
+  assert.ok(results.every(item => item.output.includes('未授权读取内容')));
+  await readAgentStream(new Response(stream).body, new AbortController().signal, () => {}, event => {
+    if (event.type === 'tool-input-available' || event.type === 'tool-output-available') visible.push(event.toolCallId);
+  });
+  assert.deepEqual(visible, results.flatMap(item => [item.call_id, item.call_id]));
+});
+
+test('mixed whole and streamed calls retain declaration order through the UI reader', async () => {
+  const [a, doneA, b, doneB, finish] = batch(check, guide);
+  for (const step of [[doneA, b, doneB, finish], [a, b, doneB, doneA, finish]]) {
+    const calls = [], visible = [];
+    let requests = 0;
+    const stream = await runStream({
+      fetchImpl: async () => response(++requests === 1 ? step : textEvents('完成。')),
+      projectToolRunner: async ({ input }) => {
+        calls.push(input.kind);
+        return { ...output, kind: input.kind, scopeComplete: null };
+      },
+    });
+    await readAgentStream(new Response(stream).body, new AbortController().signal, () => {}, event => {
+      if (event.type === 'tool-output-available') visible.push(event.output.kind);
+    });
+    assert.deepEqual(calls, ['check', 'guide']);
+    assert.deepEqual(visible, calls);
+  }
+});
+
+test('reject a malformed, duplicate or truncated batch before the first native operation', async () => {
+  const duplicate = batch(check, guide);
+  for (const event of duplicate.slice(2, 4)) event.item.call_id = 'batch-0';
+  const oversized = batch(check, guide);
+  const delta = { type: 'response.function_call_arguments.delta', item_id: oversized[2].item.id, output_index: 1, delta: ' '.repeat(16385) };
+  oversized[3].item.arguments = delta.delta.repeat(2) + oversized[3].item.arguments;
+  oversized.splice(3, 0, delta, delta);
+  for (const fixture of [
+    duplicate, oversized, batch(check, { ...guide, path: 'private' }), batch(check, explain, { ...explain, query: ' 诱导分享 ' }),
+    batch(check, guide).slice(0, -1), [...batch(check, guide).slice(0, -2), complete],
+  ]) {
+    let calls = 0;
+    const events = await run({ fetchImpl: async () => response(fixture), projectToolRunner: async () => { calls++; return output; } });
+    assert.equal(calls, 0);
+    assert.equal(events.at(-1).type, 'error');
+  }
+});
+
+test('cancellation, revoked permission or invalid results stop the remaining batch without replaying work', async () => {
+  for (const reason of ['cancel', 'not_authorized', 'corrupt']) {
+    const controller = new AbortController(), calls = [];
+    let requests = 0;
+    const events = await run({
+      signal: controller.signal,
+      fetchImpl: async () => { requests++; return response(batch(check, guide, explain)); },
+      projectToolRunner: async ({ input }) => {
+        calls.push(input.kind);
+        if (input.kind === 'check') return output;
+        if (reason === 'cancel') controller.abort();
+        if (reason === 'not_authorized') throw Object.assign(new Error('PRIVATE_PATH'), { code: reason });
+        return { ...output, kind: input.kind, unexpected: 'PRIVATE_PATH' };
+      },
+    });
+    assert.equal(requests, 1);
+    assert.deepEqual(calls, ['check', 'guide']);
+    assert.equal(events.filter(e => e.type === 'tool-output-available').length, 1);
+    const failed = events.filter(e => e.type === 'tool-output-error').map(e => e.toolCallId);
+    assert.deepEqual(failed, reason === 'cancel' ? [] : ['batch-1']);
+    assert.ok(!JSON.stringify(events).includes('PRIVATE_PATH'));
+    assert.equal(events.at(-1).type, 'error');
+  }
+});
+
+test('new observations allow a recheck and further work but repeated cycles still end in a summary', async () => {
+  for (const shareResults of [false, true]) {
+    for (const sequence of [[check, guide, check, explain], [check, guide, check, guide]]) {
+      const requests = [], calls = [];
+      const events = await run({
+        fetchImpl: async (_, init) => {
+          const payload = JSON.parse(init.body);
+          const next = sequence[requests.length];
+          requests.push(payload);
+          return response(next && payload.tool_choice !== 'none' ? toolEvents(next, 'call-' + requests.length) : textEvents('完成。'));
+        },
+        projectToolRunner: async ({ input }) => {
+          calls.push(input);
+          return { ...output, kind: input.kind, scopeComplete: null };
+        },
+      }, { ...body, agent: { ...body.agent, shareResults } });
+      assert.deepEqual(calls, sequence);
+      assert.equal(requests.at(-1).tool_choice === 'none', sequence.at(-1) === guide);
+      assert.equal(events.at(-1).type, 'finish');
+    }
+  }
+});
+
+test('a mixed batch makes progress even when its last result is unchanged', async () => {
+  const requests = [];
+  const events = await run({
+    fetchImpl: async (_, init) => {
+      requests.push(JSON.parse(init.body));
+      return response([toolEvents(check), batch(guide, check), toolEvents(explain, 'last'), textEvents('完成。')][requests.length - 1]);
+    },
+    projectToolRunner: async ({ input }) => ({ ...output, kind: input.kind, scopeComplete: null }),
+  });
+  assert.equal(requests.length, 4);
+  assert.notEqual(requests[2].tool_choice, 'none');
+  assert.equal(events.at(-1).type, 'finish');
+});
+
+test('incomplete tool steps and identical calls in one batch never execute native work', async () => {
   for (const fixture of [toolEvents().slice(0, -1), [...toolEvents().slice(0, -1), ...toolEvents({ kind: 'check', query: '' }, 'parallel').slice(0, -1), complete]]) {
     let calls = 0;
     const events = await run({ fetchImpl: async () => response(fixture), projectToolRunner: async () => { calls++; return output; } });

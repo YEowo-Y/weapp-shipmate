@@ -1,11 +1,11 @@
 // @ts-check
-import { AGENT_TOOL_NAME, isAgentProgress, validateAgentInput, validateAgentResult } from './agent-contract.js';
+import { AGENT_INPUT_STREAM_LIMIT, AGENT_TOOL_NAME, agentTaskKey, isAgentProgress, validateAgentInput, validateAgentResult } from './agent-contract.js';
 import { isStreamId, parseUIMessagePayload, readUIMessageStream } from './ui-message-stream.js';
 
 /** @typedef {import('./agent-contract.js').AgentInput} AgentInput */
 /** @typedef {import('./agent-contract.js').AgentResult} AgentResult */
 /** @typedef {import('./chat-transport.js').AgentToolEvent} AgentToolEvent */
-/** @typedef {{ state: 'input' | 'running' | 'success' | 'error'; inputLength: number; input?: AgentInput }} ToolProgress */
+/** @typedef {{ state: 'input' | 'running' | 'success' | 'error'; inputLength: number; input?: AgentInput; queued?: AgentToolEvent }} ToolProgress */
 
 // Agent mode uses the SDK's standard lifecycle, independently of the legacy text subset.
 /**
@@ -21,17 +21,19 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
   let started = false, finished = false, step = false, hadStep = false, hasText = false, toolFailed = false;
   /** @type {Map<string, 'open' | 'closed'>} */
   const texts = new Map();
-  const toolIds = new Set();
-  /** @type {(ToolProgress & {id: string}) | undefined} */
-  let stepTool;
+  const toolIds = new Set(), stepTasks = new Set();
+  /** @type {Map<string, ToolProgress>} */
+  const pending = new Map();
   /** @type {() => never} */
   const malformed = () => fail('Agent 回复流格式或执行顺序无效，已保留收到的内容。');
   /** @param {Record<string, unknown>} value */
   const createTool = value => {
-    if (!isStreamId(value.toolCallId) || value.toolName !== AGENT_TOOL_NAME || stepTool || toolIds.has(value.toolCallId)) return malformed();
+    if (!isStreamId(value.toolCallId) || value.toolName !== AGENT_TOOL_NAME || toolIds.has(value.toolCallId)) return malformed();
     toolIds.add(value.toolCallId);
-    stepTool = { id: value.toolCallId, state: 'input', inputLength: 0 };
-    return stepTool;
+    /** @type {ToolProgress} */
+    const tool = { state: 'input', inputLength: 0 };
+    pending.set(value.toolCallId, tool);
+    return tool;
   };
   await readUIMessageStream(body, { signal, fail, checkAbort, maxBytes: Infinity, onData(payload) {
     if (payload === '[DONE]') { if (!finished) malformed(); return true; }
@@ -43,9 +45,8 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     if (!started) malformed();
     if (value.type === 'start-step') { if (step) malformed(); step = true; return; }
     if (value.type === 'finish-step') {
-      if (!step || [...texts.values()].includes('open') || stepTool?.state === 'input' || stepTool?.state === 'running') malformed();
-      if (stepTool?.state === 'error') toolFailed = true;
-      stepTool = undefined; texts.clear(); step = false; hadStep = true; return;
+      if (!step || [...texts.values()].includes('open') || pending.size) malformed();
+      stepTasks.clear(); texts.clear(); step = false; hadStep = true; return;
     }
     if (value.type === 'finish') {
       if (step || !hadStep || (!hasText && !toolIds.size)) malformed();
@@ -61,17 +62,20 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     }
     if (value.type === 'text-end') { if (typeof value.id !== 'string' || texts.get(value.id) !== 'open') malformed(); texts.set(value.id, 'closed'); return; }
     if (!isStreamId(value.toolCallId)) malformed();
-    let tool = stepTool?.id === value.toolCallId ? stepTool : undefined;
-    if (value.type === 'tool-input-start') { if (tool) malformed(); createTool(value); }
+    let tool = pending.get(value.toolCallId);
+    if (value.type === 'tool-input-start') { if (tool) malformed(); tool = createTool(value); }
     else if (value.type === 'tool-input-delta') {
       if (!tool || tool.state !== 'input' || typeof value.inputTextDelta !== 'string') malformed();
-      tool.inputLength += value.inputTextDelta.length; if (tool.inputLength > 32768) malformed();
+      tool.inputLength += value.inputTextDelta.length; if (tool.inputLength > AGENT_INPUT_STREAM_LIMIT) malformed();
     } else if (value.type === 'tool-input-available' || value.type === 'tool-input-error') {
       if (!tool) tool = createTool(value);
       if (tool.state !== 'input' || value.toolName !== AGENT_TOOL_NAME) malformed();
       if (value.type === 'tool-input-available') {
         if (!validateAgentInput(value.input).ok) malformed();
         tool.state = 'running'; tool.input = /** @type {AgentInput} */ (value.input);
+        const task = agentTaskKey(tool.input);
+        if (stepTasks.has(task)) malformed();
+        stepTasks.add(task);
       } else { if (typeof value.errorText !== 'string' || value.errorText.length > 500) malformed(); tool.state = 'error'; }
     } else if (value.type === 'tool-output-available') {
       if (!tool || tool.state !== 'running' || !validateAgentResult(value.output).ok || (/** @type {AgentResult} */ (value.output)).kind !== tool.input?.kind) malformed();
@@ -81,7 +85,20 @@ export async function readAgentStream(body, signal, onDelta, onToolEvent, fail, 
     } else malformed();
     checkAbort(signal);
     if (isAgentProgress(value)) onProgress?.();
-    // The matching branch validates this event's payload and current tool state.
-    onToolEvent(/** @type {AgentToolEvent} */ (value));
+    // The SDK can stream several inputs together. Only the head is running on
+    // this device. Retain validated parameters, never the raw argument deltas.
+    const event = /** @type {AgentToolEvent} */ (value);
+    if (pending.keys().next().value !== value.toolCallId) {
+      if (event.type === 'tool-input-available') tool.queued = event;
+      else if (tool.state !== 'input') malformed();
+      return;
+    }
+    onToolEvent(event);
+    if (tool.state === 'success' || tool.state === 'error') {
+      pending.delete(value.toolCallId);
+      if (tool.state === 'error') { toolFailed = true; return; }
+      const next = pending.values().next().value;
+      if (next?.queued) { checkAbort(signal); onToolEvent(next.queued); }
+    }
   } });
 }

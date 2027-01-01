@@ -3,8 +3,14 @@
 // Fixed project-tool data, shared by the native broker, renderer and session store.
 // These validators never grant permissions or accept paths/identities from the model.
 export const AGENT_TOOL_NAME = 'project_read';
+export const AGENT_INPUT_STREAM_LIMIT = 32768;
 export const AGENT_PROVIDERS = Object.freeze(['openai', 'anthropic', 'google']);
 export const AGENT_KINDS = Object.freeze(/** @type {const} */ (['check', 'guide', 'explain']));
+/** @param {AgentInput} input */
+export function agentTaskKey(input) {
+  return input.kind + ':' + input.query.trim();
+}
+
 // Use the same content-bearing events for the broker and the desktop idle clock.
 // Upstream keep-alives, status frames and empty deltas must not extend a run.
 /** @param {{type?: unknown; delta?: unknown; inputTextDelta?: unknown}} event */
