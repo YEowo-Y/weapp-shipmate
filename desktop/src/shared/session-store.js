@@ -133,9 +133,12 @@ function sessionSchema(exporting) {
   const review = value => fields(value, { state: choice('pending', 'accepted', 'rejected', 'stale'), kind: choice('local-demo-change'), files: strings, summary: text, runId, sessionId: id, reason: text }, ['state']);
   /** @param {unknown} value */
   const trace = value => fields(value, { runId, state: choice(...runStates), elapsedMs: number, kind: choice('guide') }, ['state']);
+  // The complete snapshot has a byte budget. Live answer text can span many frames.
   /** @param {unknown} value */
-  const part = value => {
-    if (record(value) && value.type === 'text') return fields(value, { type: choice('text'), text, textId: id }, ['type', 'text']);
+  const answer = value => text(value, Infinity);
+  /** @param {unknown} value @param {typeof text} [readText] */
+  const part = (value, readText = text) => {
+    if (record(value) && value.type === 'text') return fields(value, { type: choice('text'), text: readText, textId: id }, ['type', 'text']);
     const output = fields(value, { type: choice('tool'), tool, result: nullable(resultData), error: nullable(errorData) }, ['type', 'tool']);
     if (output.tool.kind === 'project' && (output.tool.name !== 'project_read' || !output.tool.toolCallId || (output.result && (!validateAgentResult(output.result).ok || output.result.kind !== output.tool.parameters?.kind || output.tool.state !== 'success')) || (output.tool.state === 'success' && !output.result))) invalid();
     return output;
@@ -144,12 +147,16 @@ function sessionSchema(exporting) {
   const messageSchema = {
     provenance, id, role: choice('user', 'assistant'), text, status: choice(...runStates), sourceUserId: id, branchNote: text,
     record: value => fields(value, { kind: choice('note', 'report'), label: value => text(value, 4096) }, ['kind', 'label']),
-    references: strings, live: nullable(live), guide: nullable(guide), tool: nullable(tool), parts: value => list(value, part, 4000),
+    references: strings, live: nullable(live), guide: nullable(guide), tool: nullable(tool), parts: value => list(value, item => part(item), 4000),
     structuredResult: nullable(resultData), fact: nullable(value => fields(value, { label: text, text, source })),
     advice: nullable(value => fields(value, { text })), review: nullable(review), trace: nullable(trace), error: nullable(errorData),
   };
+  const liveReply = { ...messageSchema, text: answer,
+    /** @param {unknown} value */
+    parts: value => list(value, item => part(item, answer), Infinity),
+  };
   /** @param {unknown} value */
-  const message = value => fields(value, messageSchema, ['id', 'role', 'text']);
+  const message = value => fields(value, record(value) && value.role === 'assistant' && value.live ? liveReply : messageSchema, ['id', 'role', 'text']);
   /** @param {unknown} value */
   const disclosure = value => fields(value, { component: id, open: boolean }, ['component', 'open']);
   /** @param {unknown} value */
@@ -233,7 +240,7 @@ export function normalizeSessionSnapshot(snapshot, { restore = false, maxBytes =
           if (!part) invalid();
           if (part.type !== 'tool' || part.tool.kind !== 'project') continue;
           projectCalls ??= new Set();
-          if (projectCalls.size >= 2 || projectCalls.has(part.tool.toolCallId)) invalid();
+          if (projectCalls.has(part.tool.toolCallId)) invalid();
           projectCalls.add(part.tool.toolCallId);
         }
       }
