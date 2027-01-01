@@ -27,9 +27,22 @@ export function createAgentFixture(requests) {
       const event = value => res.write(`data: ${JSON.stringify(value)}\n\n`);
       const id = `p5-${++serial}`;
       if (step.kind) {
+        let outputIndex = 0;
+        if (step.progress) {
+          const start = Date.now();
+          const message = { type: 'message', id: `progress-${id}` };
+          event({ type: 'response.output_item.added', output_index: outputIndex, item: message });
+          for (const delta of step.progress) {
+            event({ type: 'response.output_text.delta', item_id: message.id, delta });
+            await delay(step.intervalMs);
+            if (res.destroyed) return true;
+          }
+          event({ type: 'response.output_item.done', output_index: outputIndex++, item: message });
+          record.progressMs = Date.now() - start;
+        }
         const item = { type: 'function_call', id: `item-${id}`, call_id: id, name: 'project_read', arguments: JSON.stringify({ kind: step.kind, query: step.kind === 'explain' ? '诱导分享' : '' }) };
-        event({ type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } });
-        event({ type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } });
+        event({ type: 'response.output_item.added', output_index: outputIndex, item: { ...item, arguments: '' } });
+        event({ type: 'response.output_item.done', output_index: outputIndex, item: { ...item, status: 'completed' } });
       } else {
         event({ type: 'response.output_item.added', output_index: 0, item: { type: 'message', id } });
         for (let i = 0; i < (step.hold ? 300 : 1); i++) {
