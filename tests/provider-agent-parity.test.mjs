@@ -90,7 +90,37 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     const tools = [], text = [];
     await readAgentStream(new Response(result.stream).body, new AbortController().signal, delta => text.push(delta), event => tools.push(event));
     assert.match(text.join(''), /报告/); assert.deepEqual(tools.find(event => event.type === 'tool-output-available').output, output);
-    if (providerId === 'anthropic') assert.equal(requests[0].tool_choice.disable_parallel_tool_use, true);
+    if (providerId === 'anthropic') assert.equal(requests[0].tool_choice?.disable_parallel_tool_use, undefined);
+  });
+
+  test(`${providerId}: one step can return independent project tools in a single model follow-up`, async () => {
+    const frames = fixture.stream({ input });
+    const other = { kind: 'guide', query: '' };
+    if (providerId === 'google') frames[0].candidates[0].content.parts.push({ functionCall: { id: 'tool-2', name: 'project_read', args: other } });
+    else frames.splice(4, 0, ...fixture.stream({ input: other, callId: 'tool-2' }).slice(1, 4).map(event => ({ ...event, index: 1 })));
+    const requests = [], executed = [], tools = [];
+    const result = await run(providerId, {
+      fetchImpl: async (_, init) => {
+        requests.push(JSON.parse(init.body));
+        return response(requests.length === 1 ? frames : fixture.stream(), true);
+      },
+      projectToolRunner: async ({ input, toolCallId }) => {
+        executed.push(toolCallId);
+        return { ...output, kind: input.kind, scopeComplete: null, summary: 'LOCAL_ONLY_SUMMARY_' + input.kind };
+      },
+    }, { ...body(fixture.model), agent: { ...body(fixture.model).agent, shareResults: true } });
+    assert.deepEqual(executed, ['tool-1', 'tool-2']);
+    assert.equal(requests.length, 2);
+    const payloads = providerId === 'google' ? requests[1].contents.at(-1).parts.map(p => p.functionResponse)
+      : requests[1].messages.at(-1).content.filter(p => p.type === 'tool_result');
+    assert.equal(payloads.length, 2);
+    assert.match(JSON.stringify(payloads[0]), /LOCAL_ONLY_SUMMARY_check/);
+    assert.match(JSON.stringify(payloads[1]), /LOCAL_ONLY_SUMMARY_guide/);
+    await readAgentStream(new Response(result.stream).body, new AbortController().signal, () => {}, event => {
+      if (event.type === 'tool-output-available') tools.push(event.toolCallId);
+    });
+    assert.deepEqual(tools, executed);
+    assert.ok(!result.stream.includes('c3ludGhldGljLXNpZ25hdHVyZQ=='));
   });
 
   test(`${providerId}: independent tools can continue past three steps without an app token cap`, async () => {
@@ -146,7 +176,7 @@ for (const [providerId, fixture] of Object.entries(agentProviderFixtures)) {
     assert.equal((await run(providerId)).events.at(-1).type, 'finish');
   });
 
-  test(`${providerId}: duplicate calls, parallel calls and invalid native output fail closed`, async () => {
+  test(`${providerId}: duplicate IDs, identical batched inputs and invalid native output fail closed`, async () => {
     let calls = 0;
     const repeated = await run(providerId, { fetchImpl: async () => response(fixture.stream({ input })), projectToolRunner: async () => { calls++; return output; } });
     assert.equal(calls, 1); assert.ok(!repeated.events.some(event => event.type === 'finish'));
