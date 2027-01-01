@@ -31,7 +31,8 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
    */
   const fetcher = (path, init = {}, onCancelResult) => {
     const method = (init.method || 'GET').toUpperCase();
-    if (typeof path !== 'string' || !(method === 'GET' && path === BASE || method === 'POST' && (ROUTE.test(path) || OAUTH.test(path) || AGENT_PROVIDERS.some(provider => path === `${BASE}/${provider}/agent`) || path === `${BASE}/tools/explain`))) {
+    const agent = AGENT_PROVIDERS.some(provider => path === `${BASE}/${provider}/agent`);
+    if (typeof path !== 'string' || !(method === 'GET' && path === BASE || method === 'POST' && (ROUTE.test(path) || OAUTH.test(path) || agent || path === `${BASE}/tools/explain`))) {
       return Promise.reject(new Error('桌面模型请求不受支持。'));
     }
     const { body, signal } = init;
@@ -107,7 +108,7 @@ export function createDesktopModelFetch({ invoke, createChannel, makeId = () => 
               resolve(response);
             } else if (event.type === 'chunk' && hasHeaders && stream && 'data' in event && typeof event.data === 'string') {
               const bytes = new TextEncoder().encode(event.data);
-              received += bytes.byteLength;
+              if (!agent) received += bytes.byteLength;
               if (received > 8 * 1024 * 1024) throw new Error('模型响应超过大小限制。');
               stream.enqueue(bytes);
             } else if (event.type === 'end' && hasHeaders && stream) {
